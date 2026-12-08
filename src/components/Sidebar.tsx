@@ -49,6 +49,35 @@ const groupOfTitle = (title: string | null) => (title === null || title === UNGR
 /** 마우스가 이만큼 움직여야 끌기로 본다(그냥 누르기와 구분) */
 const DRAG_START_PX = 5;
 
+/**
+ * 잡은 줄(세션·묶음은 그 줄, 그룹은 제목)을 본뜬 그림을 띄운다. 커서를 따라다니며
+ * 들어 올린 것처럼 그림자를 드리운다(탭을 끌 때와 같다). 놓으면 remove로 걷어 낸다.
+ */
+function liftGhost(source: HTMLElement, x0: number, y0: number, stack: boolean) {
+  const r = source.getBoundingClientRect();
+  const ghost = document.createElement("div");
+  ghost.className = `sidebar-ghost${stack ? " stack" : ""}`;
+  // 그룹 색(--env)은 섹션에 붙어 있어서 그룹 제목을 끌 때는 그 색 클래스를 옮겨 온다.
+  const sec = source.classList.contains("section-title") ? source.closest(".sidebar-section") : null;
+  sec?.classList.forEach((c) => (c === "group-colored" || c.startsWith("env-")) && ghost.classList.add(c));
+  ghost.setAttribute("aria-hidden", "true");
+  ghost.inert = true;
+  const copy = source.cloneNode(true) as HTMLElement;
+  copy.classList.remove("dragging", "drop-before");
+  copy.removeAttribute("data-session-id");
+  ghost.appendChild(copy);
+  ghost.style.width = `${r.width}px`;
+  const dx = x0 - r.left;
+  const dy = y0 - r.top;
+  const place = (x: number, y: number) => {
+    ghost.style.left = `${x - dx}px`;
+    ghost.style.top = `${y - dy}px`;
+  };
+  place(x0, y0);
+  document.body.appendChild(ghost);
+  return { place, remove: () => ghost.remove() };
+}
+
 function loadCollapsed(): Set<string> {
   try {
     const v = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
@@ -117,6 +146,9 @@ export function Sidebar({ sessions, groups, manualOrder, onReorder, connected, s
     if (e.button !== 0 || query.trim()) return;
     const x0 = e.clientX;
     const y0 = e.clientY;
+    const grabbed = e.currentTarget as HTMLElement;
+    const source = grabbed.closest<HTMLElement>(".session-row") ?? grabbed;
+    let ghost: ReturnType<typeof liftGhost> | null = null;
     let active = false;
     let target: DropTarget | null = null;
     const move = (ev: MouseEvent) => {
@@ -125,15 +157,18 @@ export function Sidebar({ sessions, groups, manualOrder, onReorder, connected, s
         active = true;
         setDragged(what);
         document.body.classList.add("sidebar-dragging");
+        ghost = liftGhost(source, x0, y0, what.kind === "stack");
       }
       ev.preventDefault();
       window.getSelection()?.removeAllRanges();
+      ghost?.place(ev.clientX, ev.clientY);
       target = targetAt(ev.clientX, ev.clientY, what);
       setDrop(target);
     };
     const up = () => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
+      ghost?.remove();
       if (!active) return;
       document.body.classList.remove("sidebar-dragging");
       setDragged(null);

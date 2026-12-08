@@ -38,6 +38,8 @@
   --card-shadow: 0 1px 2px rgba(16, 24, 40, 0.03), 0 4px 16px rgba(16, 24, 40, 0.05);
   --accent-raise: 0 1px 2px rgba(47, 111, 228, 0.2), 0 3px 8px rgba(47, 111, 228, 0.14);
   --pop: 0 2px 6px rgba(16, 24, 40, 0.06), 0 12px 32px rgba(16, 24, 40, 0.12);
+  /* 끌고 있는 탭·세션: 들어 올린 것처럼 짙고 넓게 */
+  --lift: 0 2px 4px rgba(16, 24, 40, 0.1), 0 8px 20px rgba(16, 24, 40, 0.16), 0 20px 44px rgba(16, 24, 40, 0.2);
   --ring: 0 0 0 3px rgba(47, 111, 228, 0.14);
 
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
@@ -78,6 +80,7 @@
   --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.28);
   --accent-raise: 0 1px 2px rgba(0, 0, 0, 0.4), 0 3px 8px rgba(91, 156, 255, 0.16);
   --pop: 0 2px 6px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.5);
+  --lift: 0 2px 4px rgba(0, 0, 0, 0.45), 0 8px 20px rgba(0, 0, 0, 0.55), 0 20px 44px rgba(0, 0, 0, 0.6);
   --ring: 0 0 0 3px rgba(91, 156, 255, 0.22);
   color-scheme: dark;
 }
@@ -452,7 +455,7 @@ body.resizing .term-slot { pointer-events: none; }
 /* ---- 탭·창 끌어서 옮기기 ---- */
 body.dragging-tab, body.dragging-tab * { cursor: grabbing !important; user-select: none; }
 body.dragging-tab .term-slot { pointer-events: none; }
-.drag-ghost { position: fixed; z-index: 60; pointer-events: none; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px 0 12px; border: 1px solid var(--accent); border-radius: 8px 8px 0 0; background: var(--card); box-shadow: var(--pop); font-size: 13px; font-weight: 600; white-space: nowrap; opacity: 0.95; }
+.drag-ghost { position: fixed; z-index: 60; pointer-events: none; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px 0 12px; border: 1px solid var(--accent); border-radius: 8px 8px 0 0; background: var(--card); box-shadow: var(--lift); animation: lift-in 0.12s ease-out; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .drag-ghost svg { color: var(--accent); flex: none; }
 .drag-ghost .t { overflow: hidden; text-overflow: ellipsis; }
 .drag-where { position: fixed; z-index: 60; pointer-events: none; padding: 3px 8px; border-radius: 6px; background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 600; white-space: nowrap; }
@@ -583,6 +586,14 @@ body.dragging-tab .term-slot { pointer-events: none; }
 /* 사이드바 끌어서 순서 바꾸기 */
 body.sidebar-dragging, body.sidebar-dragging * { cursor: grabbing !important; user-select: none; }
 .session-row.dragging, .sidebar-section.dragging { opacity: 0.45; }
+/* 잡은 줄을 본뜬 그림이 커서를 따라온다(탭의 .drag-ghost와 같은 그림자) */
+.sidebar-ghost { position: fixed; z-index: 60; pointer-events: none; border-radius: 10px; box-shadow: var(--lift); animation: lift-in 0.12s ease-out; }
+.sidebar-ghost > .session-row { background: var(--card); border-color: var(--line); }
+.sidebar-ghost.stack { box-shadow: 0 3px 0 -1px var(--card), 0 3px 0 0 var(--line-soft), var(--lift); }
+.sidebar-ghost > .section-title { padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.sidebar-ghost .edit, .sidebar-ghost .group-edit { display: none; }
+@keyframes lift-in { from { box-shadow: var(--raise); } }
+@media (prefers-reduced-motion: reduce) { .sidebar-ghost, .drag-ghost { animation: none; } }
 .session-row.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
 .sidebar-section.drop-end > .group-items, .sidebar-section.drop-end:not(:has(> .group-items)) { box-shadow: inset 0 -2px 0 var(--accent); }
 .sidebar-section.drop-group-before { box-shadow: inset 0 2px 0 var(--accent); }

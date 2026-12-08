@@ -261,11 +261,11 @@ export function App() {
     }
   };
 
-  /** 사이드바에서 세션을 눌렀을 때: 이미 열린 탭이 있으면 그 탭으로 가고, 없으면 새로 연다. */
+  /** 사이드바에서 세션을 눌렀을 때: 이미 열린 탭이 있으면 그 탭으로 가고(끊긴 탭보다 끊기지 않은 탭), 없으면 새로 연다. */
   const showSession = (sessionId: string) => {
     const open = desks.allTabs(desk).filter((t) => panes[t]?.sessionId === sessionId);
     if (open.length === 0) return openTab(sessionId);
-    const target = activeId && open.includes(activeId) ? activeId : open[0];
+    const target = activeId && open.includes(activeId) ? activeId : terms.pickPane(open);
     setDesk((d) => desks.activate(d, target));
     requestAnimationFrame(() => terms.focusPane(target));
   };
@@ -1069,7 +1069,7 @@ export function App() {
             <span className="t">{drag.label}</span>
           </div>
           {drag.target && (
-            <div className="drag-where" style={{ left: drag.x - drag.grab.dx, top: drag.y - drag.grab.dy + 36 }} aria-hidden>
+            <div className="drag-where" style={{ left: drag.x - drag.grab.dx, top: drag.y - drag.grab.dy + 44 }} aria-hidden>
               {drag.target.kind === "edge" ? SIDE_LABEL[drag.target.side] : drag.target.center ? tx("이 칸의 탭으로") : tx("여기로 옮기기")}
             </div>
           )}

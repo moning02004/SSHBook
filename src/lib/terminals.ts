@@ -126,6 +126,8 @@ export function subscribeStatus(cb: () => void) {
 export const statusSnapshot = () => statusVersion;
 /** 아직 화면에 붙지 않은 창은 접속 중으로 본다. */
 export const paneStatus = (paneId: string): PaneStatus => entries.get(paneId)?.status ?? "connecting";
+/** 같은 세션 탭 여럿 가운데 갈 탭: 왼쪽부터 끊기지 않은 첫 탭. 모두 끊겼으면 맨 왼쪽 탭. */
+export const pickPane = (ids: string[]): string => ids.find((id) => paneStatus(id) !== "closed") ?? ids[0];
 export const paneLatency = (paneId: string): number | null => entries.get(paneId)?.latency ?? null;
 /** 연결돼 있으면 백엔드 터미널 id (SFTP가 같은 연결을 쓴다) */
 export const backendIdOf = (paneId: string): string | null => entries.get(paneId)?.liveId ?? null;

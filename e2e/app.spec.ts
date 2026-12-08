@@ -566,6 +566,47 @@ test("사이드바 세션과 그룹을 끌어서 순서와 그룹을 바꾸고, 
   await expect(page.locator('[data-group="개발"] .session-row .name')).toHaveText(["localhost", "prod-web-01"]);
 });
 
+test("세션이나 탭을 끄는 동안 잡은 것이 들어 올린 그림자를 드리운 채 커서를 따라온다", async ({ page }) => {
+  await createVault(page);
+  /** 그림자가 커지는 짧은 애니메이션이 끝난 뒤의 그림자 */
+  const shadowOf = (ghost: Locator) =>
+    ghost.evaluate(async (el) => {
+      await Promise.all(el.getAnimations().map((a) => a.finished));
+      return getComputedStyle(el).boxShadow;
+    });
+
+  // 세션 줄: 잡은 줄을 본뜬 그림이 잡은 자리 그대로 커서를 따라온다.
+  const row = page.locator(".session-row", { hasText: "localhost" }).first();
+  const b = (await row.boundingBox())!;
+  await page.mouse.move(b.x + 40, b.y + b.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 44, b.y + b.height / 2 + 30, { steps: 4 });
+  const ghost = page.locator(".sidebar-ghost");
+  await expect(ghost).toHaveCount(1);
+  await expect(ghost).toContainText("localhost");
+  const g = (await ghost.boundingBox())!;
+  expect([Math.round(g.x - b.x), Math.round(g.y - b.y)]).toEqual([4, 30]);
+  // 원래 자리는 흐리게 남는다.
+  await expect(page.locator(".session-list .session-row.dragging")).toHaveCount(1);
+  const lifted = await shadowOf(ghost);
+  expect(lifted).not.toBe("none");
+  await page.mouse.up();
+  await expect(ghost).toHaveCount(0);
+
+  // 탭도 같은 그림자를 드리운다.
+  await page.getByTitle(/^dev-box 연결/).click();
+  const tab = page.locator(".gtab:not(.stack-chip)").first();
+  const t = (await tab.boundingBox())!;
+  await page.mouse.move(t.x + 20, t.y + t.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(t.x + 90, t.y + t.height / 2 + 40, { steps: 4 });
+  const tabGhost = page.locator(".drag-ghost");
+  await expect(tabGhost).toBeVisible();
+  expect(await shadowOf(tabGhost)).toBe(lifted);
+  await page.mouse.up();
+  await expect(tabGhost).toHaveCount(0);
+});
+
 test("세션 오른쪽 클릭 메뉴에서 세션을 제거한다", async ({ page }) => {
   await createVault(page);
   await page.locator(".session-row", { hasText: "prod-web-01" }).click({ button: "right" });
@@ -977,6 +1018,61 @@ test("같은 세션의 탭은 자동으로 모이고, 보지 않는 묶음은 �
   await chip.getByRole("tab").click();
   await expect(stack).toHaveClass(/open/);
   await expect(stack.locator(".gtab.selected")).toHaveCount(1);
+});
+
+test("접힌 묶음을 누르면 맨 왼쪽 탭으로 가고, 끊긴 탭은 건너뛴다(사이드바에서 열린 탭으로 갈 때도)", async ({ page }) => {
+  await createVault(page);
+  await openLocal(page);
+  // localhost → 새 로컬 셸 → localhost 하나 더: [localhost, localhost] 묶음 + 로컬 셸
+  await page.getByRole("button", { name: "이 칸에 새 탭 (로컬 셸)" }).click();
+  await page.getByTitle(/^localhost 연결/).click({ button: "middle" });
+  const stack = page.locator(".gtab-stack");
+  const inStack = stack.locator(".gtab-stack-inner > .gtab");
+  await expect(inStack).toHaveCount(2);
+  const [left, right] = await inStack.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.tabPane!));
+  const tab = (id: string) => page.locator(`.gtab:not(.stack-chip)[data-tab-pane="${id}"]`);
+  const shell = page.locator(".group-tabs > .gtab:not(.stack-chip)");
+  const chip = stack.locator(".stack-chip");
+  const selected = () => stack.locator(".gtab.selected").getAttribute("data-tab-pane");
+  /** 로컬 셸 탭을 봐서 묶음을 접는다 */
+  const fold = async () => {
+    await shell.getByRole("tab").click();
+    await expect(stack).not.toHaveClass(/open/);
+  };
+  /** 보고 있는 탭에서 exit로 연결을 끊는다 */
+  const hangUp = async (id: string) => {
+    await page.locator(".xterm-helper-textarea").last().focus();
+    await page.keyboard.type("exit");
+    await page.keyboard.press("Enter");
+    await expect(tab(id)).toHaveClass(/closed/);
+  };
+  await expect(tab(right)).toHaveClass(/selected/);
+  await expect(tab(right)).not.toHaveClass(/closed/);
+
+  // 마지막으로 본 탭(오른쪽)이 아니라 맨 왼쪽 탭으로 간다.
+  await fold();
+  await chip.getByRole("tab").click();
+  await expect(stack).toHaveClass(/open/);
+  await expect.poll(selected).toBe(left);
+
+  // 맨 왼쪽 탭이 끊겨 있으면 끊기지 않은 탭으로 간다. 접힌 칸도 그 탭의 상태를 보인다.
+  await hangUp(left);
+  await fold();
+  await expect(chip.locator(".status-dot")).toHaveClass(/live/);
+  await chip.getByRole("tab").click();
+  await expect.poll(selected).toBe(right);
+
+  // 사이드바에서 세션을 눌러 열린 탭으로 갈 때도 끊긴 탭은 건너뛴다.
+  await fold();
+  await page.getByTitle(/^localhost 연결/).click();
+  await expect.poll(selected).toBe(right);
+
+  // 모두 끊겼으면 맨 왼쪽 탭으로 간다.
+  await hangUp(right);
+  await fold();
+  await expect(chip.locator(".status-dot")).toHaveClass(/closed/);
+  await chip.getByRole("tab").click();
+  await expect.poll(selected).toBe(left);
 });
 
 test("스크립트 실행: 파일을 끌어다 놓아 내용을 넣고, 인자는 글자 그대로 넘기며, 비밀번호를 반드시 다시 묻는다", async ({ page }) => {

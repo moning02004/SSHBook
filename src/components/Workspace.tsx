@@ -2,7 +2,7 @@ import { useRef, type MouseEvent, type ReactNode } from "react";
 import type { Desk, Group, TabDrop } from "../lib/groups";
 import { ratioOf, type LayoutNode } from "../lib/layout";
 import type { SessionColor } from "../lib/sessions";
-import { paneLatency, paneStatus, pasteInto } from "../lib/terminals";
+import { paneLatency, paneStatus, pasteInto, pickPane } from "../lib/terminals";
 import { IconBroadcast, IconClose, IconFolder, IconMore, IconPlus } from "./Icons";
 import { SearchBar } from "./SearchBar";
 import { SftpPanel } from "./SftpPanel";
@@ -105,8 +105,6 @@ function GroupView(props: Props & { group: Group; multi: boolean }) {
   const broadcasting = desk.broadcast && multi && !desk.zoomed;
   const zoomed = desk.zoomed === g.id;
   const myDrop = drop && drop.groupId === g.id ? drop : null;
-  // 묶음마다 마지막으로 본 탭(접힌 묶음을 누르면 그 탭으로 간다)
-  const lastSeen = useRef(new Map<string, string>());
 
   const openMenu = (e: MouseEvent) => {
     e.preventDefault();
@@ -209,13 +207,12 @@ function GroupView(props: Props & { group: Group; multi: boolean }) {
     if (last && last.key === k) last.ids.push(t);
     else runs.push({ key: k, ids: [t], start: i });
   });
-  lastSeen.current.set(props.tabKey(id), id);
 
   const renderRun = (run: (typeof runs)[number], n: number) => {
     if (run.ids.length === 1) return renderTab(run.ids[0], run.start);
     const open = run.ids.includes(g.active);
-    const seen = lastSeen.current.get(run.key);
-    const rep = seen && run.ids.includes(seen) ? seen : run.ids[0];
+    // 접힌 묶음을 누르면 갈 탭: 맨 왼쪽 탭, 끊겨 있으면 왼쪽부터 끊기지 않은 첫 탭. 접힌 칸에는 이 탭의 이름과 상태를 보인다.
+    const rep = pickPane(run.ids);
     const p = panes[rep];
     const lastRun = n === runs.length - 1;
     const chip = [
