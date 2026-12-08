@@ -141,6 +141,45 @@ export function moveTab(d: Desk, paneId: string, drop: TabDrop, newGroupId: stri
   return splitWith(rest, drop.groupId, drop.side, paneId, newGroupId);
 }
 
+/** 같은 세션 탭 묶음(ids)을 통째로 옮긴다. 보던 탭이 묶음 안에 있으면 그 탭을 계속 보여 준다. */
+export function moveTabs(d: Desk, ids: string[], drop: TabDrop, newGroupId: string): Desk {
+  if (ids.length <= 1) return ids[0] ? moveTab(d, ids[0], drop, newGroupId) : d;
+  const src = groupOf(d, ids[0]);
+  const target = d.groups[drop.groupId];
+  if (!src || !target) return d;
+  const show = ids.includes(src.active) ? src.active : ids[0];
+  if (drop.kind === "bar" && src.id === drop.groupId) {
+    const before = src.tabs.slice(0, drop.index).filter((t) => !ids.includes(t)).length;
+    const tabs = src.tabs.filter((t) => !ids.includes(t));
+    tabs.splice(before, 0, ...ids);
+    if (tabs.every((t, i) => t === src.tabs[i])) return d;
+    return { ...withGroup(d, { ...src, tabs, active: show }), activeGroup: src.id };
+  }
+  // 자기 칸의 탭이 이 묶음뿐이면 가장자리로 옮겨도 바뀌는 것이 없다.
+  if (drop.kind === "edge" && src.id === drop.groupId && src.tabs.every((t) => ids.includes(t))) return d;
+  const rest = closeTabs(d, ids);
+  if (drop.kind === "bar") {
+    const g = rest.groups[drop.groupId];
+    if (!g) return d;
+    const tabs = [...g.tabs];
+    tabs.splice(Math.min(drop.index, tabs.length), 0, ...ids);
+    return { ...withGroup(rest, { ...g, tabs, active: show }), activeGroup: g.id, zoomed: null };
+  }
+  if (!rest.groups[drop.groupId]) return d;
+  const split = splitWith(rest, drop.groupId, drop.side, ids[0], newGroupId);
+  return withGroup(split, { id: newGroupId, tabs: [...ids], active: show });
+}
+
+/** 칸마다 같은 세션의 탭을 나란히 모은다. 바뀐 것이 없으면 d를 그대로 돌려준다. */
+export function clusterDesk(d: Desk, cluster: (tabs: string[]) => string[]): Desk {
+  let out = d;
+  for (const g of Object.values(d.groups)) {
+    const tabs = cluster(g.tabs);
+    if (tabs !== g.tabs) out = withGroup(out, { ...g, tabs });
+  }
+  return out;
+}
+
 /** groupId 칸을 4칸으로 나눈다. 새 3칸에는 paneIds를 하나씩 넣는다. */
 export function quad(d: Desk, groupId: string, panes3: [string, string, string], groups3: [string, string, string]): Desk {
   if (!d.root || !d.groups[groupId]) return d;

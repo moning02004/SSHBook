@@ -93,15 +93,15 @@ const SHORTCUTS: [string, string][] = [
 
 const CUSTOM = "__custom__";
 
-type SettingsTab = "appearance" | "terminal" | "groups" | "security" | "shortcuts" | "import" | "logs" | "update";
+type SettingsTab = "appearance" | "terminal" | "groups" | "security" | "transfer" | "shortcuts" | "logs" | "update";
 
 const TABS: [SettingsTab, string][] = [
   ["appearance", tx("화면")],
   ["terminal", tx("터미널")],
   ["groups", tx("그룹")],
   ["security", tx("보안")],
+  ["transfer", tx("내보내기·가져오기")],
   ["shortcuts", tx("단축키")],
-  ["import", tx("가져오기")],
   ["logs", tx("기록")],
   ["update", tx("업데이트")],
 ];
@@ -364,12 +364,6 @@ export function SettingsDialog({ theme, onTheme, onOpenLogs, onNotice, passwordl
                 <div className="row-gap" style={{ alignItems: "center" }}>
                   <IconUnlock style={{ color: "var(--ok)", flex: "none" }} />
                   <span style={{ flex: 1, fontWeight: 500 }}>{passwordless ? tx("비밀번호 없이 사용 중") : tx("열려 있음")}</span>
-                  <button className="btn" title={tx("다른 PC로 옮길 파일 내보내기 (세션·그룹·키·설정을 모두 담는다)")} onClick={() => (passwordless ? setSub("export") : onExport())}>
-                    <IconExport width={14} height={14} />{" "}{tx("내보내기")}
-                  </button>
-                  <button className="btn" title={tx("다른 PC에서 내보낸 파일 가져오기 (추가하기·덮어쓰기)")} onClick={() => setSub("import")}>
-                    <IconExport width={14} height={14} style={{ transform: "rotate(180deg)" }} />{" "}{tx("가져오기")}
-                  </button>
                   {!passwordless && (
                     <button className="btn" onClick={onLock}>
                       {tx("잠그기")}
@@ -431,8 +425,32 @@ export function SettingsDialog({ theme, onTheme, onOpenLogs, onNotice, passwordl
               </section>
             </>
           )}
-          {tab === "import" && (
+          {tab === "transfer" && (
             <>
+              <section className="settings-section">
+                <h3>{tx("다른 PC로 내보내기")}</h3>
+                <div className="row-gap" style={{ alignItems: "center" }}>
+                  <span className="hint" style={{ flex: 1 }}>
+                    {tx("세션·그룹·키·명령 모음·확인한 서버 키와 앱 설정(글꼴·터미널·테마·언어)을 파일 하나(.sshbook)에 담습니다. 파일은 암호화됩니다.")}
+                  </span>
+                  <button className="btn" onClick={() => (passwordless ? setSub("export") : onExport())}>
+                    <IconExport width={14} height={14} />{" "}{tx("내보내기")}
+                  </button>
+                </div>
+              </section>
+
+              <section className="settings-section">
+                <h3>{tx("다른 PC에서 가져오기")}</h3>
+                <div className="row-gap" style={{ alignItems: "center" }}>
+                  <span className="hint" style={{ flex: 1 }}>
+                    {tx("다른 PC에서 내보낸 파일(.sshbook)을 엽니다. 지금 것에 없는 것만 더하거나(추가하기), 통째로 바꿀(덮어쓰기) 수 있습니다.")}
+                  </span>
+                  <button className="btn" onClick={() => setSub("import")}>
+                    <IconExport width={14} height={14} style={{ transform: "rotate(180deg)" }} />{" "}{tx("파일 가져오기")}
+                  </button>
+                </div>
+              </section>
+
               <section className="settings-section">
                 <h3>~/.ssh/config</h3>
                 <div className="row-gap" style={{ alignItems: "center" }}>
@@ -440,7 +458,7 @@ export function SettingsDialog({ theme, onTheme, onOpenLogs, onNotice, passwordl
                     {tx("쓰던 SSH 설정의 호스트를 골라 세션으로 만듭니다. 설정 파일은 바꾸지 않습니다.")}
                   </span>
                   <button className="btn" onClick={() => setSub("sshconfig")}>
-                    {tx("가져오기")}
+                    {tx("호스트 가져오기")}
                   </button>
                 </div>
               </section>

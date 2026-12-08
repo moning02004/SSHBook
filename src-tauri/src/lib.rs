@@ -208,6 +208,59 @@ async fn vault_change_password(
     v.change_password(&new_password).map_err(|e| e.to_string())
 }
 
+/// 스크립트 실행 전에 마스터 비밀번호를 다시 확인한다(키·에이전트로 붙는 서버).
+#[tauri::command]
+async fn vault_verify_password(state: State<'_, AppState>, password: String) -> CmdResult<()> {
+    let password = Zeroizing::new(password);
+    let path = {
+        let guard = lock(&state.vault);
+        guard.as_ref().ok_or(LOCKED)?.path().to_path_buf()
+    };
+    if nopass::is_on(&path) {
+        return Ok(());
+    }
+    OpenVault::open(&path, &password).map_err(|_| "마스터 비밀번호가 맞지 않습니다.".to_string())?;
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct ScriptFile {
+    name: String,
+    body: String,
+}
+
+/// 실행할 스크립트 파일을 읽는다. .sh와 .txt만, 글자(UTF-8)로 된 것만 받는다.
+#[tauri::command]
+fn script_read_file(path: String) -> CmdResult<ScriptFile> {
+    let p = PathBuf::from(&path);
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext != "sh" && ext != "txt" {
+        return Err(".sh 파일이나 .txt 파일만 넣을 수 있습니다.".into());
+    }
+    let meta = std::fs::metadata(&p).map_err(|e| format!("파일을 읽지 못했습니다: {e}"))?;
+    if !meta.is_file() {
+        return Err("파일이 아닙니다.".into());
+    }
+    if meta.len() > ssh::SCRIPT_MAX as u64 {
+        return Err(format!("파일이 너무 큽니다(최대 {}KB).", ssh::SCRIPT_MAX / 1024));
+    }
+    let bytes = std::fs::read(&p).map_err(|e| format!("파일을 읽지 못했습니다: {e}"))?;
+    let body = String::from_utf8(bytes).map_err(|_| "글자(UTF-8)로 된 파일이 아닙니다.".to_string())?;
+    if body.contains('\0') {
+        return Err("글자(텍스트) 파일이 아닙니다.".into());
+    }
+    let name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("script.sh")
+        .to_string();
+    Ok(ScriptFile { name, body })
+}
+
 /// 보관함 파일 내보내기. 마스터 비밀번호 없이 쓰는 중이면 내보낼 파일의 비밀번호가 필요하다.
 #[tauri::command]
 async fn vault_export(
@@ -648,6 +701,7 @@ fn target_for(
     passphrase: Option<String>,
     typed_user: Option<String>,
     ask_user: bool,
+    stored_password: bool,
 ) -> CmdResult<ssh::Target> {
     let host = s.host.clone().unwrap_or_default().trim().to_string();
     let saved_user = s.user.clone().unwrap_or_default().trim().to_string();
@@ -687,7 +741,14 @@ fn target_for(
                 passphrase: z(passphrase).or_else(|| z(sec.and_then(|x| x.passphrase.clone()))),
             }
         }
-        _ => ssh::Auth::Password(z(password).or_else(|| z(sec.and_then(|x| x.password.clone())))),
+        // stored_password가 꺼져 있으면(스크립트 실행) 저장된 비밀번호를 쓰지 않아 반드시 다시 묻는다.
+        _ => ssh::Auth::Password(z(password).or_else(|| {
+            if stored_password {
+                z(sec.and_then(|x| x.password.clone()))
+            } else {
+                None
+            }
+        })),
     };
     let known_key = v.data.known_hosts.get(&ssh::host_id(&host, port)).cloned();
     Ok(ssh::Target {
@@ -701,6 +762,7 @@ fn target_for(
 }
 
 /// 보관함에서 접속에 필요한 것만 꺼낸다. 잠금을 쥔 채 await하지 않도록 따로 둔다.
+#[allow(clippy::too_many_arguments)]
 fn plan_for(
     app: &AppHandle,
     state: &AppState,
@@ -709,7 +771,11 @@ fn plan_for(
     passphrase: Option<String>,
     user: Option<String>,
     default_shell: Option<String>,
+    script: Option<ssh::ScriptRun>,
 ) -> CmdResult<Plan> {
+    if let Some(r) = &script {
+        r.check()?;
+    }
     // 세션 없이 여는 로컬 셸은 설정의 '기본 로컬 셸'을 쓴다(비우면 OS 기본).
     let Some(sid) = session_id else {
         return Ok(Plan::Local {
@@ -722,18 +788,21 @@ fn plan_for(
     let find = |id: &str| v.data.sessions.iter().find(|s| s.id == id);
     let s = find(&sid).ok_or("세션을 찾을 수 없습니다.")?;
     if s.kind == SessionKind::Local {
+        if script.is_some() {
+            return Err("스크립트 실행은 SSH 세션에서만 할 수 있습니다.".into());
+        }
         return Ok(Plan::Local {
             shell: s.shell.clone(),
             cwd: s.cwd.clone(),
         });
     }
-    let target = target_for(v, s, password, passphrase, user, true)?;
+    let target = target_for(v, s, password, passphrase, user, true, script.is_none())?;
     let jump = match s.jump_id.as_deref().filter(|j| !j.is_empty()) {
         Some(jid) => {
             let j = find(jid)
                 .filter(|j| j.kind == SessionKind::Ssh && j.id != s.id)
                 .ok_or("거쳐 갈 서버(점프 호스트) 세션을 찾을 수 없습니다. 세션 편집에서 다시 고르세요.")?;
-            Some(target_for(v, j, None, None, None, false)?)
+            Some(target_for(v, j, None, None, None, false, true)?)
         }
         None => None,
     };
@@ -753,6 +822,7 @@ fn plan_for(
             jump,
             start_dir: s.cwd.clone().filter(|d| !d.trim().is_empty()),
             forwards: s.forwards.clone(),
+            script,
         }),
         log,
     })
@@ -795,10 +865,11 @@ async fn term_open(
     user: Option<String>,
     prompt_key: Option<String>,
     shell: Option<String>,
+    script: Option<ssh::ScriptRun>,
 ) -> CmdResult<String> {
     let id = uuid::Uuid::new_v4().to_string();
     let generation = state.lock_generation.load(Ordering::SeqCst);
-    let plan = plan_for(&app, &state, session_id, password, passphrase, user, shell).inspect_err(|e| {
+    let plan = plan_for(&app, &state, session_id, password, passphrase, user, shell, script).inspect_err(|e| {
         // 사용자를 묻는 것은 정상 흐름이라 남기지 않는다.
         if !e.starts_with("ask:") {
             applog::warn(&format!("연결 준비 실패: {e}"))
@@ -1351,6 +1422,8 @@ pub fn run() {
             clipboard_write,
             fonts_installable,
             local_shells,
+            vault_verify_password,
+            script_read_file,
             vault_merge,
             vault_take_app_settings,
             term_drop_text,

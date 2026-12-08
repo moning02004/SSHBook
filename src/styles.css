@@ -29,6 +29,7 @@
   --off: #a0a7b1;
   --danger: #b4232a;
   --term-bg: #ffffff;
+  --term-fg: #2c323b;
   --scrim: rgba(20, 24, 30, 0.32);
 
   /* 그림자: 겹을 적게, 번짐은 넓고 옅게 */
@@ -69,6 +70,7 @@
   --off: #5d6570;
   --danger: #ff7b7b;
   --term-bg: #0b0d10;
+  --term-fg: #d3d7dc;
   --scrim: rgba(0, 0, 0, 0.55);
 
   --raise: 0 1px 2px rgba(0, 0, 0, 0.35);
@@ -200,6 +202,9 @@ body.resizing .term-slot { pointer-events: none; }
 .pane-term { flex: 1; min-width: 0; position: relative; display: flex; }
 .term-slot { flex: 1; min-height: 0; position: relative; background: var(--term-bg); }
 .term-host { position: absolute; inset: 10px 4px 4px 12px; }
+/* 한글 조합 중인 글자. xterm 기본(검은 바탕·흰 글자)은 밝은 테마에서 글자마다 검은 상자가 번쩍였다.
+   터미널 색 그대로 두고 밑줄로 조합 중임을 보인다(입력기의 보통 표시). */
+.xterm .composition-view { background: var(--term-bg); color: var(--term-fg); text-decoration: underline; text-underline-offset: 2px; }
 /* 알림(내보내기 결과 등): 하단 상태줄 대신 잠깐 떴다 사라진다. */
 .toast { position: fixed; z-index: 45; right: 16px; bottom: 16px; max-width: min(480px, calc(100vw - 32px)); padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: var(--pop); font-size: 12px; line-height: 1.5; word-break: break-all; }
 
@@ -585,3 +590,63 @@ body.sidebar-dragging, body.sidebar-dragging * { cursor: grabbing !important; us
 
 /* 로컬 셸에 파일을 끌어 올렸을 때 */
 .term-slot.file-over { box-shadow: inset 0 0 0 2px var(--accent); border-radius: 6px; }
+/* ---- 같은 세션 묶음(사이드바): 누르면 아래로 미끄러지듯 펼쳐진다 ---- */
+.session-stack { display: flex; flex-direction: column; }
+.stack-head .session { padding-right: 8px; }
+.stack-count { flex: none; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 9px; background: var(--soft); border: 1px solid var(--line-soft); color: var(--muted); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center; }
+.stack-head .chevron { flex: none; width: 6px; height: 6px; margin: 0 2px 0 4px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform 0.18s ease; }
+.session-stack.open .stack-head .chevron { transform: rotate(45deg) translate(-1px, -1px); }
+/* 접힌 묶음은 겹친 카드처럼 보인다 */
+.session-stack:not(.open) .stack-head { box-shadow: 0 3px 0 -1px var(--card), 0 3px 0 0 var(--line-soft); }
+.session-stack:not(.open) .stack-head.env-row { box-shadow: inset 3px 0 0 var(--env), 0 3px 0 -1px var(--card), 0 3px 0 0 var(--line-soft); }
+.stack-items { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows 0.2s ease, visibility 0s linear 0.2s; }
+.session-stack.open > .stack-items { grid-template-rows: 1fr; visibility: visible; transition-delay: 0s; }
+.stack-inner { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 3px; margin-left: 14px; padding-left: 6px; border-left: 1.5px dashed var(--line); }
+.session-stack.open .stack-inner { padding-top: 3px; }
+.stack-inner .session-row { transform: translateY(-6px); opacity: 0; transition: transform 0.2s ease, opacity 0.2s ease, box-shadow 0.12s, background 0.12s; }
+.session-stack.open .stack-inner .session-row { transform: none; opacity: 1; }
+.twin-warning { color: var(--warn); }
+@media (prefers-reduced-motion: reduce) {
+  .stack-items, .stack-inner .session-row, .stack-head .chevron { transition: none; }
+}
+/* ---- 같은 세션 탭 묶음: 보고 있는 묶음은 펼치고, 나머지는 한 칸으로 접는다 ---- */
+.gtab-stack { flex: none; display: flex; align-items: stretch; }
+.gtab.stack-chip { border-right: 1px solid var(--line-soft); }
+.gtab.stack-chip .gtab-label { padding-right: 10px; }
+.gtab.stack-chip .stack-count { margin-left: 2px; }
+/* 펼친 묶음의 머리는 개수만 작게 보인다 */
+.gtab-stack.open > .stack-chip { padding: 0 4px 0 8px; border-right: 0; color: var(--muted); }
+.gtab-stack.open > .stack-chip .stack-count { align-self: center; }
+.gtab-stack.open { box-shadow: inset 0 -1px 0 var(--line), inset 0 1px 0 color-mix(in srgb, var(--accent) 35%, transparent); background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.gtab-stack-items { display: grid; grid-template-columns: 0fr; visibility: hidden; transition: grid-template-columns 0.22s ease, visibility 0s linear 0.22s; }
+.gtab-stack.open > .gtab-stack-items { grid-template-columns: 1fr; visibility: visible; transition-delay: 0s; }
+.gtab-stack-inner { min-width: 0; overflow: hidden; display: flex; align-items: stretch; }
+.gtab-stack-inner > .gtab { transform: translateX(-8px); opacity: 0; transition: transform 0.22s ease, opacity 0.22s ease; }
+.gtab-stack.open .gtab-stack-inner > .gtab { transform: none; opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .gtab-stack-items, .gtab-stack-inner > .gtab { transition: none; }
+}
+/* ---- 스크립트 실행 ---- */
+.dialog.script-dialog { max-width: 640px; }
+.script-targets { display: flex; flex-direction: column; gap: 2px; max-height: 150px; overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); }
+.script-target { align-items: center; padding: 5px 8px; border-radius: 8px; }
+.script-target:hover { background: var(--card); }
+.script-target .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.script-target .name { font-weight: 500; }
+.script-target .sub { font-size: 11px; color: var(--muted); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.script-target.env-row { box-shadow: inset 3px 0 0 var(--env); }
+.script-head { display: flex; align-items: center; gap: 8px; }
+.script-head .field-label { flex: none; }
+.script-name { flex: 1; min-width: 0; height: 30px; }
+.script-body { height: auto; min-height: 170px; padding: 10px 12px; line-height: 1.5; resize: vertical; white-space: pre; tab-size: 4; }
+.script-body.file-over { border-color: var(--accent); box-shadow: var(--ring); background: color-mix(in srgb, var(--accent) 6%, var(--card)); }
+.hint.error { color: var(--danger, #d33); }
+.hint.warn { color: var(--warn); }
+.script-args { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -6px; }
+.arg-chip { font-family: var(--mono); font-size: 11.5px; padding: 1px 7px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--soft); color: var(--text); white-space: pre; }
+.arg-chip b { color: var(--accent-text); font-weight: 600; }
+.script-runas { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
+.script-runas .check { align-items: center; }
+.run-user { width: 140px; height: 30px; }
+.script-confirm { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--soft); }
+.prod-ok span { color: var(--danger, #d33); font-weight: 500; }

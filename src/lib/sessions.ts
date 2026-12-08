@@ -183,3 +183,48 @@ export function describeSession(s: Session): string {
   return `${s.user ? s.user + "@" : ""}${s.host ?? ""}${port}`;
 }
 
+
+/**
+ * 같은 세션인지 가리는 열쇠. 이름은 보지 않는다.
+ * SSH: 호스트(IP)·포트·사용자·인증 방식·시작 경로가 같으면 같은 세션이다.
+ * 로컬: 셸과 시작 폴더가 같으면 같다. (vault.rs의 same_session과 같은 규칙)
+ */
+export function sessionKey(s: Session): string {
+  const t = (v: string | null | undefined) => (v ?? "").trim();
+  if (s.kind === "local") return JSON.stringify(["local", t(s.shell).toLowerCase(), t(s.cwd)]);
+  return JSON.stringify(["ssh", t(s.host).toLowerCase(), s.port || 22, t(s.user), s.auth ?? "password", t(s.cwd)]);
+}
+
+/** 같은 세션끼리 묶는다. 묶음은 처음 나온 자리에 서고, 묶음 안은 원래 순서 그대로다. */
+export function stackSessions(list: Session[]): Session[][] {
+  const at = new Map<string, Session[]>();
+  const out: Session[][] = [];
+  for (const s of list) {
+    const k = sessionKey(s);
+    const st = at.get(k);
+    if (st) st.push(s);
+    else {
+      const fresh = [s];
+      at.set(k, fresh);
+      out.push(fresh);
+    }
+  }
+  return out;
+}
+
+/** 같은 열쇠의 탭을 나란히 모은다(처음 나온 자리 기준). 바뀐 것이 없으면 받은 배열을 그대로 돌려준다. */
+export function clusterTabs(tabs: string[], keyOf: (id: string) => string): string[] {
+  const order: string[] = [];
+  const by = new Map<string, string[]>();
+  for (const t of tabs) {
+    const k = keyOf(t);
+    const xs = by.get(k);
+    if (xs) xs.push(t);
+    else {
+      by.set(k, [t]);
+      order.push(k);
+    }
+  }
+  const out = order.flatMap((k) => by.get(k)!);
+  return out.every((t, i) => t === tabs[i]) ? tabs : out;
+}

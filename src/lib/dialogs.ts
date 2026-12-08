@@ -48,3 +48,13 @@ export async function pickUploadFiles(): Promise<string[]> {
   const r = await open({ title: tx("올릴 파일 선택"), multiple: true, directory: false });
   return Array.isArray(r) ? r : typeof r === "string" ? [r] : [];
 }
+
+/** 파일을 끌어다 놓으면 [data-file-drop] 요소에 보내는 이벤트(detail: 경로 배열) */
+export const FILE_DROP_EVENT = "sshbook-file-drop";
+
+/** 실행할 스크립트 파일(.sh·.txt) */
+export async function pickScriptFile(): Promise<string | null> {
+  if (!inTauri) return window.prompt(tx("스크립트 파일 경로"), "~/deploy.sh");
+  const r = await open({ title: tx("스크립트 파일 열기"), multiple: false, directory: false, filters: [{ name: tx("스크립트 (.sh, .txt)"), extensions: ["sh", "txt"] }] });
+  return typeof r === "string" ? r : null;
+}

@@ -46,6 +46,7 @@ fn plain(t: Target) -> Connect {
         target: t,
         jump: None,
         start_dir: None,
+        script: None,
         forwards: vec![],
     }
 }
@@ -267,6 +268,7 @@ async fn it_jump_host_to_inner_address() {
         target: target("127.0.0.1", 22, None),
         jump: Some(trusted().await),
         start_dir: None,
+        script: None,
         forwards: vec![],
     })
     .await;
@@ -274,6 +276,7 @@ async fn it_jump_host_to_inner_address() {
         target: target("127.0.0.1", 22, Some(inner_key)),
         jump: Some(jump),
         start_dir: None,
+        script: None,
         forwards: vec![],
     })
     .await;

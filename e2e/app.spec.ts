@@ -372,8 +372,8 @@ test("한글 조합 중 Shift+Enter는 마지막 글자를 보낸 뒤에 줄을 
 test("~/.ssh/config에서 없는 호스트만 가져온다", async ({ page }) => {
   await createVault(page);
   await page.getByRole("button", { name: "설정", exact: true }).click();
-  await page.getByRole("tab", { name: "가져오기" }).click();
-  await page.locator(".settings-panel").getByRole("button", { name: "가져오기" }).click();
+  await page.getByRole("tab", { name: "내보내기·가져오기" }).click();
+  await page.locator(".settings-panel").getByRole("button", { name: "호스트 가져오기" }).click();
   const dialog = page.getByRole("dialog", { name: "~/.ssh/config 가져오기" });
   await expect(dialog.getByText("이미 있음")).toBeVisible();
   await dialog.getByRole("button", { name: "2개 가져오기" }).click();
@@ -477,7 +477,7 @@ test("ESC는 초점이 터미널에 있어도 맨 위 모달만 닫고 셸로 �
 test("세션을 다시 누르면 열린 탭으로 가고, 오른쪽 클릭 메뉴로는 새 탭을 더한다", async ({ page }) => {
   await createVault(page);
   await openLocal(page);
-  const tabs = page.locator(".gtab");
+  const tabs = page.locator(".gtab:not(.stack-chip)");
   await expect(tabs).toHaveCount(1);
   await page.getByTitle(/^localhost 연결/).click();
   await expect(tabs).toHaveCount(1);
@@ -498,7 +498,7 @@ test("세션을 다시 누르면 열린 탭으로 가고, 오른쪽 클릭 메�
 test("사이드바 세션을 휠 클릭하면 열린 탭이 있어도 새 탭을 연다", async ({ page }) => {
   await createVault(page);
   await openLocal(page);
-  const tabs = page.locator(".gtab");
+  const tabs = page.locator(".gtab:not(.stack-chip)");
   await expect(tabs).toHaveCount(1);
   await page.getByTitle(/^localhost 연결/).click({ button: "middle" });
   await expect(tabs).toHaveCount(2);
@@ -525,7 +525,7 @@ test("사이드바 세션과 그룹을 끌어서 순서와 그룹을 바꾸고, 
   await drag(row("prod-web-01"), row("dev-box"), "top");
   await expect.poll(names).toEqual(["prod-web-01", "dev-box", "localhost"]);
   // 끌어다 놓은 것은 클릭(연결)으로 치지 않는다.
-  await expect(page.locator(".gtab")).toHaveCount(0);
+  await expect(page.locator(".gtab:not(.stack-chip)")).toHaveCount(0);
 
   // 그룹 두 개를 만든다: 가나다순이면 개발 → 운영
   const editor = page.locator(".session-editor");
@@ -716,7 +716,7 @@ test("내보낸 book_settings.sshbook에 세션·그룹·설정이 함께 담기
     suggested = d.defaultValue();
     void d.accept("내설정.sshbook");
   });
-  await page.getByRole("tab", { name: "보안" }).click();
+  await page.getByRole("tab", { name: "내보내기·가져오기" }).click();
   await page.getByRole("button", { name: "내보내기", exact: true }).click();
   await expect(page.getByText("세션·그룹·설정을 내보냈습니다: 내설정.sshbook")).toBeVisible();
   expect(suggested).toBe("book_settings.sshbook");
@@ -748,7 +748,7 @@ test("설정의 가져오기: 추가하기는 없는 세션만 더하고 설정�
   await rightClick.setChecked(!before);
   // 내보낸 뒤 설정을 되돌린다(다른 PC라고 친다).
   page.once("dialog", (d) => void d.accept("book_settings.sshbook"));
-  await page.getByRole("tab", { name: "보안" }).click();
+  await page.getByRole("tab", { name: "내보내기·가져오기" }).click();
   await page.getByRole("button", { name: "내보내기", exact: true }).click();
   await expect(page.getByText(/세션·그룹·설정을 내보냈습니다/)).toBeVisible();
   if (!(await page.getByRole("tab", { name: "터미널" }).isVisible())) await page.getByRole("button", { name: "설정", exact: true }).click();
@@ -756,8 +756,8 @@ test("설정의 가져오기: 추가하기는 없는 세션만 더하고 설정�
   await rightClick.setChecked(before);
 
   // 가져오기 → 추가하기(기본)
-  await page.getByRole("tab", { name: "보안" }).click();
-  await page.getByRole("button", { name: "가져오기", exact: true }).click();
+  await page.getByRole("tab", { name: "내보내기·가져오기" }).click();
+  await page.getByRole("button", { name: "파일 가져오기", exact: true }).click();
   const dlg = page.getByRole("dialog", { name: "가져오기" });
   await expect(dlg.getByRole("radio", { name: /추가하기/ })).toBeChecked();
   await expect(dlg.getByRole("button", { name: "추가하기", exact: true })).toBeDisabled();
@@ -769,15 +769,15 @@ test("설정의 가져오기: 추가하기는 없는 세션만 더하고 설정�
   await dlg.locator('input[type="password"]').fill(MASTER);
   await dlg.getByRole("button", { name: "추가하기", exact: true }).click();
   await expect(dlg).toHaveCount(0);
-  await expect(page.getByText(/세션 1개, 그룹 0개, 명령 0개, 서버 키 0개를 더했습니다\. 이미 있는 세션 3개는 건너뛰었습니다\. 가져온 설정을 적용했습니다\./)).toBeVisible();
+  await expect(page.getByText(/세션 1개, 그룹 0개, 명령 0개, 서버 키 0개를 더했습니다\. 이미 있는 세션이라 건너뛰었습니다: localhost, prod-web-01, dev-box. 가져온 설정을 적용했습니다\./)).toBeVisible();
   await expect(page.locator(".session-row", { hasText: "imported-box" })).toBeVisible();
   if (!(await page.getByRole("tab", { name: "터미널" }).isVisible())) await page.getByRole("button", { name: "설정", exact: true }).click();
   await page.getByRole("tab", { name: "터미널" }).click();
   await expect(rightClick).toBeChecked({ checked: !before });
 
   // 덮어쓰기를 고르면 버튼도 바뀌고, 앱 설정은 빼고 가져올 수 있다.
-  await page.getByRole("tab", { name: "보안" }).click();
-  await page.getByRole("button", { name: "가져오기", exact: true }).click();
+  await page.getByRole("tab", { name: "내보내기·가져오기" }).click();
+  await page.getByRole("button", { name: "파일 가져오기", exact: true }).click();
   page.once("dialog", (d) => void d.accept("book_settings.sshbook"));
   await dlg.getByRole("button", { name: "파일 선택" }).click();
   await dlg.locator('input[type="password"]').fill(MASTER);
@@ -807,7 +807,7 @@ test("탭을 휠 클릭하면 닫는다", async ({ page }) => {
   await createVault(page);
   await openLocal(page);
   await page.getByRole("button", { name: "이 칸에 새 탭 (로컬 셸)" }).click();
-  const tabs = page.locator(".gtab");
+  const tabs = page.locator(".gtab:not(.stack-chip)");
   await expect(tabs).toHaveCount(2);
   await tabs.first().click({ button: "middle" });
   const confirm = page.locator("[role=alertdialog] .danger-fill");
@@ -841,6 +841,44 @@ test("Shift+Enter는 명령을 실행하지 않고 줄을 바꾼다", async ({ p
   await page.keyboard.press("Shift+Enter");
   await page.keyboard.type("b");
   await expect(terminal(page)).toContainText("> b");
+});
+
+test("GPU로 그려도 글자 칸은 실제 글자 폭과 반 픽셀 넘게 차이 나지 않는다(좁으면 글자가 겹쳐 뭉개진다)", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("sshbook.settings", JSON.stringify({ gpuRender: true })));
+  await createVault(page);
+  await page.getByTitle("localhost 연결").click();
+  const screen = page.locator(".xterm-screen").last();
+  await expect(screen).toBeVisible();
+  test.skip((await screen.locator("canvas").count()) === 0, "WebGL을 쓸 수 없는 환경");
+
+  // 입력 위치(커서를 따라가는 textarea)가 글자 열 개만큼 움직인 거리로 칸 너비를 잰다.
+  const input = page.locator(".xterm-helper-textarea").last();
+  const left = () => input.evaluate((el) => parseFloat((el as HTMLElement).style.left) || 0);
+  const settled = async () => {
+    let last = NaN;
+    await expect.poll(async () => last === (last = await left()), { intervals: [150] }).toBe(true);
+    return last;
+  };
+  const cellWidth = async () => {
+    await input.focus();
+    await page.keyboard.type("x"); // 렌더러를 바꾼 뒤에도 입력 위치가 새 칸 너비로 맞춰지게 한 글자 먼저 친다
+    const from = await settled();
+    await page.keyboard.type("abcdefghij");
+    return ((await settled()) - from) / 10;
+  };
+
+  const dpr = await page.evaluate(() => devicePixelRatio);
+  const gpu = await cellWidth();
+  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await page.getByRole("tab", { name: "화면" }).click();
+  await page.getByRole("checkbox", { name: /GPU로 그리기/ }).uncheck();
+  await page.keyboard.press("Escape");
+  await expect(screen.locator("canvas")).toHaveCount(0);
+  // 기본(DOM) 방식은 글자 폭(소수)을 그대로 칸 너비로 쓴다.
+  const dom = await cellWidth();
+
+  expect(Number.isInteger(Math.round(gpu * dpr * 1000) / 1000)).toBe(true);
+  expect(Math.abs(gpu - dom) * dpr).toBeLessThanOrEqual(0.5);
 });
 
 test("터미널 안 프로그램이 보낸 복사(OSC 52)를 클립보드에 넣는다", async ({ page, context, browserName }) => {
@@ -885,4 +923,141 @@ test("설정에서 만든 빈 그룹은 사이드바에 '세션이 없습니다.
   // 지우면 사라진다(세션이 없으니 묻지 않는다).
   await page.getByRole("button", { name: "stage 그룹 지우기" }).click();
   await expect(page.locator(".session-list .section-title", { hasText: "stage" })).toHaveCount(0);
+});
+
+test("인증·주소·폴더가 같은 세션은 사이드바에서 한 묶음으로 접혀 있다가 누르면 펼쳐지고, 다른 세션을 누르면 접힌다", async ({ page }) => {
+  await createVault(page);
+  // 같은 설정으로 복제하면 이름만 다른 같은 세션이 된다.
+  await page.getByRole("button", { name: "prod-web-01 편집" }).click();
+  await page.getByRole("button", { name: "복제", exact: true }).click();
+  // 복제본 편집 창에는 같은 세션이 이미 있다고 알려 준다.
+  await expect(page.locator(".twin-warning")).toContainText("이미 같은 세션이 있습니다: prod-web-01");
+  await page.getByRole("button", { name: "취소", exact: true }).click();
+  const head = page.locator(".stack-head .session");
+  await expect(head).toHaveCount(1);
+  await expect(head.locator(".stack-count")).toHaveText("2");
+  await expect(head).toHaveAttribute("aria-expanded", "false");
+  // 접혀 있을 때 묶음 안의 세션은 보이지 않는다.
+  await expect(page.locator(".stack-inner .session-row").first()).not.toBeVisible();
+
+  await head.click();
+  await expect(head).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(".stack-inner .session-row")).toHaveCount(2);
+  await expect(page.locator(".stack-inner .session-row").nth(1)).toBeVisible();
+
+  // 다른 세션을 누르면 접힌다.
+  await page.getByTitle(/^localhost 연결/).click();
+  await expect(head).toHaveAttribute("aria-expanded", "false");
+});
+
+test("같은 세션의 탭은 자동으로 모이고, 보지 않는 묶음은 한 칸으로 접혔다가 누르면 펼쳐진다", async ({ page }) => {
+  await createVault(page);
+  await openLocal(page);
+  const tabs = page.locator(".gtab:not(.stack-chip)");
+  // localhost → 새 로컬 셸 → localhost 하나 더(휠 클릭): 같은 세션 탭이 나란히 모인다.
+  await page.getByRole("button", { name: "이 칸에 새 탭 (로컬 셸)" }).click();
+  await expect(tabs).toHaveCount(2);
+  await page.getByTitle(/^localhost 연결/).click({ button: "middle" });
+  await expect(tabs).toHaveCount(3);
+  const ids = await tabs.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.tabPane));
+  const stack = page.locator(".gtab-stack");
+  await expect(stack).toHaveCount(1);
+  await expect(stack).toHaveClass(/open/);
+  const inStack = await stack.locator(".gtab-stack-inner > .gtab").evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.tabPane));
+  expect(inStack).toEqual(ids.slice(0, 2));
+
+  // 다른 탭(로컬 셸)을 보면 localhost 묶음은 개수만 보이는 한 칸으로 접힌다.
+  await tabs.nth(2).getByRole("tab").click();
+  await expect(stack).not.toHaveClass(/open/);
+  const chip = stack.locator(".stack-chip");
+  await expect(chip.locator(".stack-count")).toHaveText("2");
+  await expect(stack.locator(".gtab-stack-inner > .gtab").first()).not.toBeVisible();
+
+  // 접힌 묶음을 누르면 펼쳐지고 그 세션의 탭으로 간다.
+  await chip.getByRole("tab").click();
+  await expect(stack).toHaveClass(/open/);
+  await expect(stack.locator(".gtab.selected")).toHaveCount(1);
+});
+
+test("스크립트 실행: 파일을 끌어다 놓아 내용을 넣고, 인자는 글자 그대로 넘기며, 비밀번호를 반드시 다시 묻는다", async ({ page }) => {
+  await createVault(page);
+  await page.locator(".session-row", { hasText: "prod-web-01" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "스크립트 실행…" }).click();
+  const dlg = page.getByRole("dialog", { name: "스크립트 실행" });
+  await expect(dlg.getByRole("checkbox", { name: /prod-web-01/ })).toBeChecked();
+  await dlg.getByRole("checkbox", { name: /dev-box/ }).check();
+
+  // .sh·.txt만 받는다.
+  const body = dlg.getByRole("textbox", { name: "스크립트 내용" });
+  const drop = async (path: string) => {
+    const b = (await body.boundingBox())!;
+    await page.evaluate(
+      ([x, y, p]) => (window as unknown as { __sshbookDropFiles: (x: number, y: number, p: string[]) => Promise<void> }).__sshbookDropFiles(x as number, y as number, [p as string]),
+      [b.x + b.width / 2, b.y + b.height / 2, path] as const,
+    );
+  };
+  await drop(String.raw`C:\tools\setup.exe`);
+  await expect(dlg.getByRole("alert")).toContainText(".sh 파일이나 .txt 파일만");
+  await drop(String.raw`C:\tools\deploy.sh`);
+  await expect(body).toHaveValue(/echo "hello \$1"/);
+  await expect(dlg.getByRole("textbox", { name: "파일 이름" })).toHaveValue("deploy.sh");
+
+  // 명령처럼 보이는 값도 스크립트가 받는 글자일 뿐이다.
+  await dlg.getByPlaceholder(/예: deploy/).fill(`deploy "sudo ls -al /etc/passwd" '$(id)'`);
+  await expect(dlg.locator(".arg-chip")).toHaveText(["$1 deploy", "$2 sudo ls -al /etc/passwd", "$3 $(id)"]);
+
+  // 키로 로그인하는 서버(prod-web-01)가 있으면 마스터 비밀번호를 다시 입력해야 실행된다.
+  const run = dlg.getByRole("button", { name: "실행 (2대)" });
+  await expect(run).toBeDisabled();
+  await dlg.locator('input[type="password"]').fill("wrong");
+  await run.click();
+  await expect(dlg.getByRole("alert")).toContainText("마스터 비밀번호가 맞지 않습니다");
+  await dlg.locator('input[type="password"]').fill(MASTER);
+  await run.click();
+  await expect(dlg).toHaveCount(0);
+  await expect(page.locator(".gtab:not(.stack-chip)", { hasText: "▶ deploy.sh" })).toHaveCount(2);
+
+  // 비밀번호로 로그인하는 서버(dev-box)는 저장된 비밀번호를 쓰지 않고 다시 묻고, 저장하자고 하지 않는다.
+  await expect(terminal(page)).toContainText("처음 연결하는 서버");
+  await page.keyboard.type("yes");
+  await page.keyboard.press("Enter");
+  await expect(terminal(page)).toContainText("비밀번호 (ESC로 취소)");
+  await page.keyboard.type("server-pw");
+  await page.keyboard.press("Enter");
+  await expect(terminal(page)).toContainText("args: [deploy] [sudo ls -al /etc/passwd] [$(id)]");
+  await expect(terminal(page)).not.toContainText("저장할까요");
+
+  const runs = await page.evaluate(() => (window as unknown as { __scriptRuns: { args: string[]; name: string; sudoUser?: string }[] }).__scriptRuns);
+  expect(runs.map((r) => r.args)).toContainEqual(["deploy", "sudo ls -al /etc/passwd", "$(id)"]);
+  expect(runs.every((r) => r.name === "deploy.sh" && r.sudoUser === undefined)).toBe(true);
+});
+
+test("스크립트 실행: sudo 다른 사용자는 이름을 확인하고, 운영 서버는 한 번 더 확인한다", async ({ page }) => {
+  await createVault(page);
+  // dev-box를 운영(빨강)으로 바꾼다.
+  await page.getByRole("button", { name: "dev-box 편집" }).click();
+  const editor = page.locator(".session-editor");
+  await editor.getByRole("tab", { name: "표시" }).click();
+  await editor.getByRole("radio", { name: "빨강 (운영)" }).click();
+  await editor.getByRole("button", { name: "저장", exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  await page.locator(".session-row", { hasText: "dev-box" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "스크립트 실행…" }).click();
+  const dlg = page.getByRole("dialog", { name: "스크립트 실행" });
+  await dlg.getByRole("textbox", { name: "스크립트 내용" }).fill("whoami");
+  await dlg.getByRole("radio", { name: "sudo 다른 사용자" }).check();
+  await dlg.getByRole("textbox", { name: "실행할 사용자" }).fill("app; rm -rf /");
+  await dlg.getByRole("button", { name: "실행 (1대)" }).click();
+  await expect(dlg.getByRole("alert")).toContainText("실행할 사용자 이름을 확인하세요");
+  await expect(dlg.getByText(/sudo 비밀번호는 서버에서 반드시 다시 묻습니다/)).toBeVisible();
+  await dlg.getByRole("textbox", { name: "실행할 사용자" }).fill("app");
+  await dlg.getByRole("button", { name: "실행 (1대)" }).click();
+  await expect(dlg.getByRole("alert")).toContainText("운영 서버에서 실행하는 것을 확인해 주세요");
+  await dlg.getByRole("checkbox", { name: /운영 서버\(dev-box\)에서 실행하는 것을 확인했습니다/ }).check();
+  await dlg.getByRole("button", { name: "실행 (1대)" }).click();
+  await expect(dlg).toHaveCount(0);
+  const runs = await page.evaluate(() => (window as unknown as { __scriptRuns?: { sudoUser?: string }[] }).__scriptRuns ?? []);
+  // dev-box는 아직 호스트 키를 확인하는 중이라 실행 기록은 연결된 뒤에 생긴다.
+  expect(runs.length).toBe(0);
+  await expect(terminal(page)).toContainText("처음 연결하는 서버");
 });

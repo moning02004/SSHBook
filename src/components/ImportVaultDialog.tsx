@@ -31,11 +31,15 @@ export function ImportVaultDialog({ onDone, onClose }: Props) {
     try {
       if (mode === "merge") {
         const r = await api.vaultMerge(path, password);
+        // 이미 있는 세션은 이름으로 알려 준다(많으면 앞의 몇 개만).
+        const names = r.skippedNames.slice(0, 3).join(", ") + (r.skippedNames.length > 3 ? " " + tx("외 {0}개", r.skippedNames.length - 3) : "");
+        const already = r.skipped ? tx("이미 있는 세션이라 건너뛰었습니다: {0}.", names) : "";
         const notice =
           r.sessions || r.groups || r.snippets || r.hosts
-            ? tx("세션 {0}개, 그룹 {1}개, 명령 {2}개, 서버 키 {3}개를 더했습니다.", r.sessions, r.groups, r.snippets, r.hosts) +
-              (r.skipped ? " " + tx("이미 있는 세션 {0}개는 건너뛰었습니다.", r.skipped) : "")
-            : tx("더할 것이 없었습니다. 모두 이미 있습니다.");
+            ? tx("세션 {0}개, 그룹 {1}개, 명령 {2}개, 서버 키 {3}개를 더했습니다.", r.sessions, r.groups, r.snippets, r.hosts) + (already ? " " + already : "")
+            : r.skipped
+              ? tx("가져올 세션이 모두 이미 있습니다: {0}.", names)
+              : tx("더할 것이 없었습니다. 모두 이미 있습니다.");
         await onDone({ mode, notice, appSettings: withSettings ? r.appSettings : null });
       } else {
         await api.vaultImport(path, password);

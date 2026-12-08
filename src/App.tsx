@@ -5,24 +5,25 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { ConfirmClose } from "./components/ConfirmClose";
 import { SettingsDialog, useSettings } from "./components/SettingsDialog";
 import { ContextMenu, type MenuItem } from "./components/ContextMenu";
-import { IconCopy, IconEdit, IconExpand, IconMoon, IconPlus, IconPrompt, IconSettings, IconShrink, IconSidebar, IconSun, IconTarget, IconTrash } from "./components/Icons";
+import { IconCopy, IconEdit, IconExpand, IconMoon, IconPlay, IconPlus, IconPrompt, IconSettings, IconShrink, IconSidebar, IconSun, IconTarget, IconTrash } from "./components/Icons";
 import { HostPicker } from "./components/HostPicker";
 import { SessionEditor } from "./components/SessionEditor";
 import { SnippetsDialog } from "./components/SnippetsDialog";
+import { ScriptRunDialog } from "./components/ScriptRunDialog";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { checkForUpdate } from "./lib/updater";
 import { Sidebar } from "./components/Sidebar";
 import { Splash } from "./components/Splash";
 import { VaultScreen } from "./components/VaultScreen";
 import { tabTitle, Workspace, type PaneInfo } from "./components/Workspace";
-import { api, errorText, inTauri, type SecretInput, type VaultStatus } from "./lib/api";
+import { api, errorText, inTauri, type ScriptRun, type SecretInput, type VaultStatus } from "./lib/api";
 import { loadFlag, saveFlag, SIDEBAR_HIDDEN } from "./lib/prefs";
 import { bumpFontSize, DEFAULT_SETTINGS, exportAppSettings, importAppSettings, updateSettings } from "./lib/settings";
-import { pickExportPath } from "./lib/dialogs";
+import { FILE_DROP_EVENT, pickExportPath } from "./lib/dialogs";
 import { sideAt, type DropSide, type SplitDir } from "./lib/layout";
 import * as desks from "./lib/groups";
 import { emptyDesk, type Desk, type TabDrop } from "./lib/groups";
-import { describeSession, type Group, type Session, type SidebarLayout, type Snippet } from "./lib/sessions";
+import { clusterTabs, describeSession, sessionKey, type Group, type Session, type SidebarLayout, type Snippet } from "./lib/sessions";
 import * as terms from "./lib/terminals";
 import { applyTheme, loadTheme, type ThemeName } from "./lib/theme";
 import { tx } from "./lib/i18n";
@@ -135,6 +136,8 @@ export function App() {
   const [renamingTab, setRenamingTab] = useState<string | null>(null);
   const [sftpPanes, setSftpPanes] = useState<Set<string>>(() => new Set());
   const [snippets, setSnippets] = useState<Snippet[] | null>(null);
+  /** 스크립트 실행 창(처음에 골라 둘 세션 id) */
+  const [scriptFor, setScriptFor] = useState<string[] | null>(null);
   // 창의 연결 상태가 바뀌면 다시 그린다(탭·사이드바의 상태 점).
   useSyncExternalStore(terms.subscribeStatus, terms.statusSnapshot);
 
@@ -245,6 +248,17 @@ export function App() {
     const paneId = newId();
     setPanes((p) => ({ ...p, [paneId]: infoFor(sessionId, list) }));
     setDesk((d) => desks.addTab(d, paneId, newId(), groupId));
+  };
+
+  /** 스크립트 실행: 서버마다 새 탭을 열고, 그 탭이 처음 연결될 때 셸 대신 스크립트를 실행한다. */
+  const runScript = (targets: Session[], run: ScriptRun) => {
+    setScriptFor(null);
+    for (const s of targets) {
+      const paneId = newId();
+      terms.setPaneScript(paneId, run);
+      setPanes((p) => ({ ...p, [paneId]: { ...infoFor(s.id), customTitle: `▶ ${run.name}` } }));
+      setDesk((d) => desks.addTab(d, paneId, newId()));
+    }
   };
 
   /** 사이드바에서 세션을 눌렀을 때: 이미 열린 탭이 있으면 그 탭으로 가고, 없으면 새로 연다. */
@@ -406,6 +420,7 @@ export function App() {
       "separator",
       { label: tx("찾기"), shortcut: isMac ? "⌘F" : `${K}F`, onSelect: () => setSearchPane(paneId) },
       { label: tx("명령 모음…"), shortcut: `${K}S`, onSelect: () => void openSnippets() },
+      ...(ssh ? ([{ label: tx("스크립트 실행…"), onSelect: () => setScriptFor(panes[paneId]?.sessionId ? [panes[paneId]!.sessionId!] : []) }] as MenuItem[]) : []),
       ...(ssh ? ([{ label: sftpPanes.has(paneId) ? tx("파일 창 닫기") : tx("파일 창 열기 (SFTP)"), shortcut: `${K}O`, onSelect: () => toggleSftp(paneId) }] as MenuItem[]) : []),
       ...(!ssh ? ([{ label: isMac ? tx("지금 폴더를 Finder에서 열기") : tx("지금 폴더를 탐색기에서 열기"), disabled: closed, onSelect: () => revealCwd(paneId) }] as MenuItem[]) : []),
       "separator",
@@ -429,6 +444,7 @@ export function App() {
         ? { label: tx("열린 탭으로 이동"), icon: <IconTarget {...icon} />, onSelect: () => showSession(s.id) }
         : { label: tx("연결"), icon: <IconPrompt {...icon} />, onSelect: () => openTab(s.id) },
       { label: tx("새 탭으로 열기"), icon: <IconPlus {...icon} />, shortcut: tx("휠 클릭"), onSelect: () => openTab(s.id) },
+      ...(s.kind === "ssh" ? ([{ label: tx("스크립트 실행…"), icon: <IconPlay {...icon} />, onSelect: () => setScriptFor([s.id]) }] as MenuItem[]) : []),
       "separator",
       { label: tx("편집…"), icon: <IconEdit {...icon} />, onSelect: () => setEditing({ session: s }) },
       { label: tx("복제"), icon: <IconCopy {...icon} />, onSelect: () => void duplicateSession(s) },
@@ -473,6 +489,22 @@ export function App() {
   const deskRef = useRef(desk);
   deskRef.current = desk;
 
+  // 같은 세션(인증·주소·폴더가 같은)의 탭은 칸 안에서 나란히 모아 한 묶음으로 보여 준다.
+  // 세션 없는 로컬 셸 탭은 셸 이름이 같으면 같은 묶음이다.
+  const sessionKeys = useMemo(() => new Map(sessions.map((s) => [s.id, sessionKey(s)])), [sessions]);
+  const tabKey = useCallback(
+    (paneId: string) => {
+      const p = panes[paneId];
+      if (!p) return `pane:${paneId}`;
+      if (p.sessionId) return sessionKeys.get(p.sessionId) ?? `id:${p.sessionId}`;
+      return `local:${p.title}`;
+    },
+    [panes, sessionKeys],
+  );
+  useEffect(() => {
+    setDesk((d) => desks.clusterDesk(d, (tabs) => clusterTabs(tabs, tabKey)));
+  }, [desk, tabKey]);
+
   const targetAt = (x: number, y: number, paneId: string): DropTarget => {
     const d = deskRef.current;
     const el = document.elementFromPoint(x, y);
@@ -480,11 +512,14 @@ export function App() {
     const bar = el.closest<HTMLElement>("[data-group-bar]");
     if (bar) {
       const groupId = bar.dataset.groupBar!;
-      const chips = [...bar.querySelectorAll<HTMLElement>("[data-tab-pane]")];
-      const index = chips.filter((c) => {
-        const r = c.getBoundingClientRect();
-        return r.left + r.width / 2 < x;
-      }).length;
+      // 접힌 묶음은 칸 하나가 탭 여러 개다(data-tab-span). 접힌 묶음 안의 탭은 세지 않는다.
+      const chips = [...bar.querySelectorAll<HTMLElement>("[data-tab-pane]:not([data-folded])")];
+      const index = chips
+        .filter((c) => {
+          const r = c.getBoundingClientRect();
+          return r.left + r.width / 2 < x;
+        })
+        .reduce((n, c) => n + Number(c.dataset.tabSpan ?? 1), 0);
       const drop: TabDrop = { kind: "bar", groupId, index };
       return desks.canDrop(d, paneId, drop) ? drop : null;
     }
@@ -504,7 +539,7 @@ export function App() {
     return desks.groupOf(d, paneId)?.id !== groupId && desks.canDrop(d, paneId, drop) ? drop : null;
   };
 
-  const startTabDrag = (e: ReactMouseEvent, paneId: string) => {
+  const startTabDrag = (e: ReactMouseEvent, paneId: string, ids?: string[]) => {
     if (e.button !== 0) return;
     const label = tabTitle(panes[paneId]);
     const x0 = e.clientX;
@@ -531,7 +566,7 @@ export function App() {
       if (!active) return;
       setDrag(null);
       const target = last?.target;
-      if (target) setDesk((d) => desks.moveTab(d, paneId, target, newId()));
+      if (target) setDesk((d) => (ids && ids.length > 1 ? desks.moveTabs(d, ids, target, newId()) : desks.moveTab(d, paneId, target, newId())));
     };
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
@@ -558,7 +593,8 @@ export function App() {
     const slotAt = (x: number, y: number) => {
       const el = document.elementFromPoint(x, y) as HTMLElement | null;
       if (!el || el.closest(".sftp")) return null;
-      return el.closest<HTMLElement>(".term-slot[data-pane-id]");
+      // 파일을 받는 칸(스크립트 편집기 등)이 먼저다.
+      return el.closest<HTMLElement>("[data-file-drop]") ?? el.closest<HTMLElement>(".term-slot[data-pane-id]");
     };
     const mark = (slot: HTMLElement | null) => {
       if (over === slot) return;
@@ -569,7 +605,8 @@ export function App() {
     const dropAt = async (x: number, y: number, paths: string[]) => {
       mark(null);
       const slot = slotAt(x, y);
-      if (slot?.dataset.paneId) await terms.dropPaths(slot.dataset.paneId, paths);
+      if (slot?.hasAttribute("data-file-drop")) slot.dispatchEvent(new CustomEvent(FILE_DROP_EVENT, { detail: paths }));
+      else if (slot?.dataset.paneId) await terms.dropPaths(slot.dataset.paneId, paths);
     };
     if (!inTauri) {
       // 브라우저 미리보기·E2E용
@@ -609,6 +646,7 @@ export function App() {
     if (confirm) return setConfirm(null);
     if (editing) return setEditing(null);
     if (snippets) return closeSnippets();
+    if (scriptFor) return setScriptFor(null);
     if (picker) return closePicker();
     if (showSettings) return setShowSettings(false);
     if (menu) return setMenu(null);
@@ -949,6 +987,7 @@ export function App() {
               onPaneMenu={(paneId, x, y) => setMenu({ paneId, x, y, kind: "pane" })}
               onNewTab={(gid) => openTab(null, undefined, gid)}
               onTabDragStart={startTabDrag}
+              tabKey={tabKey}
               dragging={drag?.paneId ?? null}
               drop={drag?.target ?? null}
               rightClickPaste={settings.rightClickPaste}
@@ -1067,6 +1106,15 @@ export function App() {
             lock();
           }}
           onClose={() => setShowSettings(false)}
+        />
+      )}
+      {scriptFor && (
+        <ScriptRunDialog
+          sessions={sessions}
+          initialIds={scriptFor}
+          passwordless={!!status?.passwordless}
+          onRun={runScript}
+          onClose={() => setScriptFor(null)}
         />
       )}
       {snippets && (

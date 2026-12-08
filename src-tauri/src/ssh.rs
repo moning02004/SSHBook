@@ -7,6 +7,8 @@
 //! - 에이전트 인증: macOS/Linux는 SSH_AUTH_SOCK, Windows는 OpenSSH 에이전트 파이프.
 //! - 점프 호스트: 먼저 그 서버에 붙고, 그 연결 안에 direct-tcpip 터널을 열어 목적지에 붙는다.
 //! - 시작 경로: 셸 대신 `cd 경로; exec $SHELL -l`을 실행한다.
+//! - 스크립트 바로 실행: 스크립트와 실행용 sh 파일을 SFTP로 홈 폴더에 올리고(권한 600),
+//!   터미널에서 실행한 뒤 지운다. 인자는 하나씩 작은따옴표로 감싸서 셸이 명령으로 해석하지 않는다.
 
 use crate::forward::{self, RemoteMap};
 use crate::pty::DataPump;
@@ -15,7 +17,7 @@ use crate::vault::Forward;
 use russh::client::{self, Handle};
 use russh::keys::{decode_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, Disconnect};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -370,6 +372,158 @@ pub struct Connect {
     /// 연결하자마자 이동할 폴더. 없으면 서버 기본값(보통 홈 폴더).
     pub start_dir: Option<String>,
     pub forwards: Vec<Forward>,
+    /// 셸 대신 이 스크립트를 실행한다(끝나면 그 폴더에서 로그인 셸을 띄운다).
+    pub script: Option<ScriptRun>,
+}
+
+/// 스크립트 바로 실행: 편집기에서 쓰거나 끌어다 놓은 .sh/.txt 내용과 실행 조건
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptRun {
+    /// 보여 줄 파일 이름
+    pub name: String,
+    pub body: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// 실행할 폴더. 비우면 홈 폴더
+    #[serde(default)]
+    pub dir: Option<String>,
+    /// None: 접속한 계정으로. Some(사용자): sudo로 그 사용자(root 포함)로 실행하고 sudo 비밀번호를 반드시 다시 묻는다.
+    #[serde(default)]
+    pub sudo_user: Option<String>,
+}
+
+pub const SCRIPT_MAX: usize = 256 * 1024;
+const SCRIPT_ARGS_MAX: usize = 64;
+const SCRIPT_ARG_MAX: usize = 4096;
+
+impl ScriptRun {
+    /// 받기 전에 확인한다. 문제가 있으면 사용자에게 보여 줄 문장.
+    pub fn check(&self) -> Result<(), String> {
+        if self.body.trim().is_empty() {
+            return Err("실행할 스크립트 내용이 비어 있습니다.".into());
+        }
+        if self.body.len() > SCRIPT_MAX {
+            return Err(format!("스크립트가 너무 큽니다(최대 {}KB).", SCRIPT_MAX / 1024));
+        }
+        if self.body.contains('\0') {
+            return Err("스크립트에 글자가 아닌 내용(NUL)이 들어 있습니다. .sh나 .txt 파일만 쓸 수 있습니다.".into());
+        }
+        if self.args.len() > SCRIPT_ARGS_MAX || self.args.iter().any(|a| a.len() > SCRIPT_ARG_MAX || a.contains('\0')) {
+            return Err("arguments가 너무 많거나 길거나, 쓸 수 없는 글자가 들어 있습니다.".into());
+        }
+        if let Some(d) = &self.dir {
+            if d.chars().any(char::is_control) {
+                return Err("실행 위치에 쓸 수 없는 글자가 들어 있습니다.".into());
+            }
+        }
+        if let Some(u) = &self.sudo_user {
+            let ok = !u.is_empty()
+                && u.len() <= 32
+                && !u.starts_with('-')
+                && u.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+            if !ok {
+                return Err("실행할 사용자 이름이 올바르지 않습니다.".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// POSIX sh 작은따옴표 인용. 안의 글자는 셸이 아무것도 해석하지 않는다.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// 줄 끝을 LF로(윈도우에서 쓴 파일), 맨 앞 BOM은 뺀다.
+fn unix_text(s: &str) -> String {
+    s.strip_prefix('\u{feff}')
+        .unwrap_or(s)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+}
+
+/// 올린 스크립트(`script`, 홈 기준 상대 경로)를 실행하는 sh 파일 내용. 실행이 끝나거나 끊기면 두 파일을 지운다.
+pub fn script_runner(r: &ScriptRun, script: &str, runner: &str) -> String {
+    let args: Vec<String> = r.args.iter().map(|a| sh_quote(a)).collect();
+    let args = args.join(" ");
+    let sp = if args.is_empty() { "" } else { " " };
+    let run = match r.sudo_user.as_deref() {
+        None => format!("/bin/sh \"$F\"{sp}{args}"),
+        // -k: 저장된 sudo 인증을 쓰지 않고 비밀번호를 반드시 다시 묻는다.
+        Some("root") => format!("sudo -k -p '[sudo] %p 비밀번호: ' -- /bin/sh \"$F\"{sp}{args}"),
+        // 다른 사용자는 내 홈의 파일을 못 읽을 수 있어서 내용을 표준 입력으로 넘긴다.
+        Some(u) => format!(
+            "sudo -k -p '[sudo] %p 비밀번호: ' -u {} -- /bin/sh -s --{sp}{args} < \"$F\"",
+            sh_quote(u)
+        ),
+    };
+    let cd = match r.dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => {
+            let q = shell_path(d);
+            format!("cd {q} || {{ echo \"실행 위치로 이동하지 못했습니다: \"{q}; exit 1; }}\n")
+        }
+        None => String::new(),
+    };
+    let who = match r.sudo_user.as_deref() {
+        None => "접속 계정".to_string(),
+        Some(u) => format!("sudo -u {u}"),
+    };
+    let name: String = r.name.chars().filter(|c| !c.is_control()).take(120).collect();
+    format!(
+        "F=\"$PWD\"/{script}\nR=\"$PWD\"/{runner}\n\
+trap 'rm -f \"$F\" \"$R\"' EXIT HUP INT TERM\n\
+{cd}\
+printf '\\033[2m[SSHBook] %s 실행 · %s · %s\\033[0m\\n' {name} {who} \"$PWD\"\n\
+{run}\n\
+rc=$?\n\
+rm -f \"$F\" \"$R\"\n\
+trap - EXIT HUP INT TERM\n\
+printf '\\n\\033[2m[SSHBook] 끝남 (종료 코드 %s) · 이 탭은 셸로 남습니다.\\033[0m\\n' \"$rc\"\n\
+exec \"${{SHELL:-/bin/sh}}\" -l\n",
+        name = sh_quote(&name),
+        who = sh_quote(&who),
+    )
+}
+
+/// 스크립트와 실행 파일을 홈 폴더에 올린다(나만 읽고 쓰기). 돌려주는 값은 셸에서 실행할 명령.
+async fn upload_script(conn: &Conn, r: &ScriptRun) -> Result<String, OpenError> {
+    use russh_sftp::protocol::{FileAttributes, OpenFlags};
+    use tokio::io::AsyncWriteExt;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let script = format!(".sshbook-run-{id}.sh");
+    let runner = format!(".sshbook-run-{id}.run");
+    let s = crate::sftp::session(conn).await.map_err(OpenError::Other)?;
+    for (path, text) in [
+        (&script, unix_text(&r.body)),
+        (&runner, script_runner(r, &script, &runner)),
+    ] {
+        let attrs = FileAttributes {
+            permissions: Some(0o600),
+            ..FileAttributes::empty()
+        };
+        let mut f = s
+            .open_with_flags_and_attributes(
+                path.clone(),
+                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+                attrs,
+            )
+            .await
+            .map_err(|e| other("스크립트를 서버에 올리지 못했습니다", e))?;
+        let res = async {
+            f.write_all(text.as_bytes()).await?;
+            f.shutdown().await
+        }
+        .await;
+        if let Err(e) = res {
+            let _ = s.remove_file(script.clone()).await;
+            let _ = s.remove_file(runner.clone()).await;
+            return Err(other("스크립트를 서버에 올리지 못했습니다", e));
+        }
+    }
+    // 로그인 셸이 fish 같은 것이어도 그대로 읽히도록 따옴표 없는 명령만 쓴다.
+    Ok(format!("exec /bin/sh {runner}"))
 }
 
 fn config() -> Arc<client::Config> {
@@ -495,6 +649,14 @@ pub async fn connect(sink: Sink, c: Connect, cols: u16, rows: u16) -> Result<Ssh
     };
     let remote = RemoteMap::default();
     let handle = Arc::new(establish(c.target, jump.as_deref(), remote.clone()).await?);
+    let conn = Arc::new(Conn {
+        handle: handle.clone(),
+        sftp: tokio::sync::Mutex::new(None),
+    });
+    let script_cmd = match &c.script {
+        Some(r) => Some(upload_script(&conn, r).await?),
+        None => None,
+    };
 
     let ch = within(
         "세션 채널을 열지 못했습니다",
@@ -516,16 +678,20 @@ pub async fn connect(sink: Sink, c: Connect, cols: u16, rows: u16) -> Result<Ssh
         ),
     )
     .await?;
-    match c.start_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
-        Some(dir) => {
-            within(
-                "시작 경로로 셸을 열지 못했습니다",
-                SETUP_TIMEOUT,
-                ch.exec(false, start_command(dir)),
-            )
-            .await?
+    if let Some(cmd) = script_cmd {
+        within("스크립트를 실행하지 못했습니다", SETUP_TIMEOUT, ch.exec(false, cmd)).await?
+    } else {
+        match c.start_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            Some(dir) => {
+                within(
+                    "시작 경로로 셸을 열지 못했습니다",
+                    SETUP_TIMEOUT,
+                    ch.exec(false, start_command(dir)),
+                )
+                .await?
+            }
+            None => within("셸을 열지 못했습니다", SETUP_TIMEOUT, ch.request_shell(false)).await?,
         }
-        None => within("셸을 열지 못했습니다", SETUP_TIMEOUT, ch.request_shell(false)).await?,
     }
 
     let mut tasks = forward::start_all(&handle, &remote, &c.forwards, &sink).await;
@@ -547,10 +713,6 @@ pub async fn connect(sink: Sink, c: Connect, cols: u16, rows: u16) -> Result<Ssh
 
     let (mut rd, wr) = ch.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
-    let conn = Arc::new(Conn {
-        handle: handle.clone(),
-        sftp: tokio::sync::Mutex::new(None),
-    });
 
     tauri::async_runtime::spawn(async move {
         let mut code: Option<u32> = None;
@@ -820,6 +982,83 @@ where
 mod tests {
     //! 같은 프로세스 안에 russh 테스트 서버를 띄워 실제 SSH 흐름을 확인한다.
     use super::*;
+
+    fn script(args: &[&str]) -> ScriptRun {
+        ScriptRun {
+            name: "t.sh".into(),
+            body: "echo hi".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            dir: None,
+            sudo_user: None,
+        }
+    }
+
+    #[test]
+    fn script_runs_with_arguments_as_plain_text_and_cleans_up() {
+        let dir = std::env::temp_dir().join(format!("sshbook-run-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 윈도우에서 쓴 파일(CRLF)도 그대로 돈다.
+        std::fs::write(
+            dir.join("s.sh"),
+            unix_text(
+                "for a in \"$@\"; do echo \"[$a]\"; done > out.txt
+",
+            ),
+        )
+        .unwrap();
+        let mut r = script(&["a b", "$(touch pwned)", "x'; touch pwned2; '", "`touch pwned3`"]);
+        r.body = "x".into();
+        std::fs::write(dir.join("s.run"), script_runner(&r, "s.sh", "s.run")).unwrap();
+        let st = std::process::Command::new("sh")
+            .arg("s.run")
+            .current_dir(&dir)
+            .env("SHELL", "/bin/true")
+            .output()
+            .unwrap();
+        assert!(
+            st.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&st.stdout),
+            String::from_utf8_lossy(&st.stderr)
+        );
+        let out = std::fs::read_to_string(dir.join("out.txt")).unwrap();
+        assert_eq!(
+            out,
+            "[a b]
+[$(touch pwned)]
+[x'; touch pwned2; ']
+[`touch pwned3`]
+"
+        );
+        for f in ["pwned", "pwned2", "pwned3"] {
+            assert!(!dir.join(f).exists(), "인자가 명령으로 실행됐습니다: {f}");
+        }
+        assert!(
+            !dir.join("s.sh").exists() && !dir.join("s.run").exists(),
+            "올린 파일은 지운다"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sudo_always_asks_again_and_users_are_checked() {
+        let mut r = script(&["x"]);
+        r.sudo_user = Some("root".into());
+        assert!(script_runner(&r, "s.sh", "s.run").contains("sudo -k "));
+        r.sudo_user = Some("app".into());
+        let run = script_runner(&r, "s.sh", "s.run");
+        assert!(run.contains("sudo -k ") && run.contains("-u 'app' -- /bin/sh -s -- 'x' < \"$F\""));
+        for bad in ["", "-root", "a b", "a;b", "$(id)"] {
+            r.sudo_user = Some(bad.into());
+            assert!(r.check().is_err(), "{bad}");
+        }
+        r.sudo_user = None;
+        assert!(r.check().is_ok());
+        r.body = " ".into();
+        assert!(r.check().is_err());
+        r.body = "a".repeat(SCRIPT_MAX + 1);
+        assert!(r.check().is_err());
+    }
     use russh::server::{self, Auth as SAuth, Msg, Session as SSession};
     use russh::{Channel, ChannelId};
 
@@ -1026,6 +1265,7 @@ mod tests {
             target: t,
             jump: None,
             start_dir: None,
+            script: None,
             forwards: vec![],
         }
     }
@@ -1248,6 +1488,7 @@ mod tests {
             target: target(dest_port, pw("right-pw"), Some(pub_of(HOST_A))),
             jump: Some(target(jump_port, pw("right-pw"), Some(pub_of(HOST_B)))),
             start_dir: None,
+            script: None,
             forwards: vec![],
         };
         let term = connect(sink, c, 80, 24)
@@ -1266,6 +1507,7 @@ mod tests {
             target: target(dest_port, pw("right-pw"), Some(pub_of(HOST_A))),
             jump: Some(target(jump_port, Auth::Password(None), Some(pub_of(HOST_B)))),
             start_dir: None,
+            script: None,
             forwards: vec![],
         };
         match connect(sink().0, c, 80, 24).await {
@@ -1277,6 +1519,7 @@ mod tests {
             target: target(dest_port, pw("right-pw"), Some(pub_of(HOST_A))),
             jump: Some(target(jump_port, pw("right-pw"), None)),
             start_dir: None,
+            script: None,
             forwards: vec![],
         };
         match connect(sink().0, c, 80, 24).await {

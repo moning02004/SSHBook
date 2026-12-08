@@ -8,7 +8,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import type { AuthPrompt } from "./api";
-import { api, parseOpenError, type OpenOptions } from "./api";
+import { api, parseOpenError, type OpenOptions, type ScriptRun } from "./api";
 import { pasteWarning, sanitizePaste } from "./paste";
 import { parseCwdReport, parseOsc52 } from "./osc";
 import { fontStack, getSettings, subscribeSettings, type Settings } from "./settings";
@@ -36,9 +36,24 @@ subscribeSettings((s) => {
     Object.assign(e.term.options, opts);
     if (s.gpuRender) attachGpuRenderer(e);
     else detachGpuRenderer(e);
+    syncCellWidth(e);
     refit(e);
   });
 });
+
+// 창을 배율이 다른 모니터로 옮기면 칸 너비를 다시 맞춘다. xterm이 먼저 새 배율을 반영하도록 한 틱 미룬다.
+function watchPixelRatio() {
+  if (typeof matchMedia !== "function") return;
+  matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener(
+    "change",
+    () => {
+      setTimeout(() => entries.forEach((e) => (syncCellWidth(e), refit(e))), 0);
+      watchPixelRatio();
+    },
+    { once: true },
+  );
+}
+watchPixelRatio();
 
 /** connecting: 접속 중(호스트 키·비밀번호 확인 포함) · live: 연결됨 · closed: 끊김 */
 export type PaneStatus = "connecting" | "live" | "closed";
@@ -77,6 +92,13 @@ export interface PaneEntry {
 }
 
 const entries = new Map<string, PaneEntry>();
+/** 처음 연결할 때 셸 대신 실행할 스크립트(탭을 만들기 전에 넣어 둔다). 한 번 쓰면 지운다. */
+const pendingScripts = new Map<string, ScriptRun>();
+
+/** paneId 탭이 처음 연결될 때 이 스크립트를 실행한다. 다시 연결하면 보통 셸로 열린다. */
+export function setPaneScript(paneId: string, script: ScriptRun) {
+  pendingScripts.set(paneId, script);
+}
 const byBackend = new Map<string, PaneEntry>();
 let currentTheme: ThemeName = "light";
 let shortcutFilter: (e: KeyboardEvent) => boolean = () => false;
@@ -301,7 +323,11 @@ async function connect(entry: PaneEntry): Promise<string | null> {
     promptKey: entry.promptKey,
     // 세션 없이 여는 로컬 셸은 설정의 기본 로컬 셸로 연다.
     shell: entry.sessionId ? undefined : getSettings().defaultShell.trim() || undefined,
+    script: pendingScripts.get(entry.paneId),
   };
+  pendingScripts.delete(entry.paneId);
+  // 스크립트 실행에서 다시 입력한 비밀번호는 보관함에 저장하자고 묻지 않는다.
+  const forScript = !!opts.script;
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
       const id = await openCancellable(entry, opts);
@@ -316,7 +342,7 @@ async function connect(entry: PaneEntry): Promise<string | null> {
       if (!id) return fail(entry, tx("연결을 취소했습니다."));
       // 다시 입력한 값으로 붙었으면 보관함에 반영한다. 저장된 값이 틀렸으면 바로 바꾸고,
       // 저장된 값이 없으면 저장할지 묻는다. 셸 출력은 bind 전까지 모아 두었다가 뒤에 보여 준다.
-      if (entry.sessionId && (retyped.password || retyped.passphrase)) {
+      if (entry.sessionId && !forScript && (retyped.password || retyped.passphrase)) {
         const sid = entry.sessionId;
         const replaced = await api.sessionUpdateSecret(sid, retyped).catch(() => "none" as const);
         let added = false;
@@ -442,9 +468,12 @@ export function attachGpuRenderer(e: PaneEntry) {
     addon.onContextLoss(() => {
       addon.dispose();
       webgl.delete(e.paneId);
+      syncCellWidth(e);
+      refit(e);
     });
     e.term.loadAddon(addon);
     webgl.set(e.paneId, addon);
+    syncCellWidth(e);
   } catch {
     // WebGL이 없는 환경: 기본 방식 그대로 쓴다.
   }
@@ -454,6 +483,29 @@ const webgl = new Map<string, WebglAddon>();
 function detachGpuRenderer(e: PaneEntry) {
   webgl.get(e.paneId)?.dispose();
   webgl.delete(e.paneId);
+  syncCellWidth(e);
+}
+
+let measurer: CanvasRenderingContext2D | null | undefined;
+
+/**
+ * GPU 방식은 글자 칸 너비를 기기 픽셀 정수로 내린다. 13px Cascadia Mono는 글자 폭이 7.62px인데
+ * 칸은 7px이 되어 글자마다 옆 글자와 0.6px씩 겹쳤고, 영문·한글 모두 뭉개져 보였다.
+ * 칸이 반올림한 너비(8px)가 되도록 모자란 1픽셀을 글자 간격으로 채운다.
+ * 기본(DOM) 방식은 소수 너비를 그대로 쓰므로 간격을 두지 않는다.
+ */
+function syncCellWidth(e: PaneEntry) {
+  let spacing = 0;
+  if (webgl.has(e.paneId)) {
+    measurer ??= document.createElement("canvas").getContext("2d");
+    if (measurer) {
+      // xterm이 글자 폭을 재는 방식(CharSizeService)과 같게 잰다.
+      measurer.font = `${e.term.options.fontSize}px ${e.term.options.fontFamily}`;
+      const w = measurer.measureText("W").width * (window.devicePixelRatio || 1);
+      spacing = Math.round(w) - Math.floor(w);
+    }
+  }
+  if (e.term.options.letterSpacing !== spacing) e.term.options.letterSpacing = spacing;
 }
 
 let linkErrorHandler: (message: string) => void = () => {};
@@ -682,6 +734,7 @@ export function refreshFonts() {
     webgl.get(e.paneId)?.clearTextureAtlas();
     e.term.options.fontFamily = "monospace";
     e.term.options.fontFamily = family;
+    syncCellWidth(e);
     refit(e);
   });
 }

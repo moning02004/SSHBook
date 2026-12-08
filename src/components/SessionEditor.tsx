@@ -6,6 +6,7 @@ import {
   describeSession,
   forwardProblem,
   SESSION_COLORS,
+  sessionKey,
   type AuthMethod,
   type Forward,
   type ForwardKind,
@@ -226,6 +227,14 @@ export function SessionEditor({ initial, groups, sessions, onSave, onDelete, onD
     }
   };
 
+  // 인증·IP·폴더가 같은 세션이 이미 있으면 알려 준다(저장은 막지 않는다. 사이드바에서 함께 묶인다).
+  const twin = (() => {
+    const host = s.host?.trim();
+    if (!isLocal && !host) return null;
+    const me = isLocal ? s : { ...s, host, cwd: useDir ? s.cwd : undefined, ...(store ? {} : { user: undefined, auth: "password" as AuthMethod }) };
+    const key = sessionKey(me);
+    return sessions.find((o) => o.id !== s.id && sessionKey(o) === key) ?? null;
+  })();
 
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -523,6 +532,11 @@ export function SessionEditor({ initial, groups, sessions, onSave, onDelete, onD
         </div>
 
         {error && <p className="error form-error" role="alert">{error}</p>}
+        {!error && twin && (
+          <p className="hint form-error twin-warning" role="status">
+            {tx("이미 같은 세션이 있습니다: {0} (인증·주소·폴더가 같음). 저장하면 사이드바에서 함께 묶입니다.", twin.name)}
+          </p>
+        )}
 
         <div className="dialog-foot">
           {initial && onDelete && (

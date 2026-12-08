@@ -284,18 +284,32 @@ pub struct MergeCount {
     pub sessions: usize,
     /// 이미 있어서 건너뛴 세션
     pub skipped: usize,
+    /// 건너뛴 세션이 이 보관함에서 쓰는 이름(겹치지 않게)
+    pub skipped_names: Vec<String>,
     pub groups: usize,
     pub snippets: usize,
     pub hosts: usize,
 }
 
-/// 같은 세션으로 볼지: 종류·이름·호스트·사용자·포트가 모두 같으면 같다.
-fn same_session(a: &Session, b: &Session) -> bool {
-    a.kind == b.kind
-        && a.name == b.name
-        && a.host == b.host
-        && a.user == b.user
-        && a.port.unwrap_or(22) == b.port.unwrap_or(22)
+/// 같은 세션으로 볼지. 이름은 보지 않는다.
+/// SSH: 호스트(IP)·포트·사용자·인증 방식·시작 경로가 같으면 같다. 로컬: 셸과 시작 폴더가 같으면 같다.
+/// (src/lib/sessions.ts의 sessionKey와 같은 규칙)
+pub fn same_session(a: &Session, b: &Session) -> bool {
+    fn t(v: &Option<String>) -> &str {
+        v.as_deref().unwrap_or("").trim()
+    }
+    if a.kind != b.kind || t(&a.cwd) != t(&b.cwd) {
+        return false;
+    }
+    match a.kind {
+        SessionKind::Local => t(&a.shell).eq_ignore_ascii_case(t(&b.shell)),
+        SessionKind::Ssh => {
+            t(&a.host).eq_ignore_ascii_case(t(&b.host))
+                && a.port.unwrap_or(22) == b.port.unwrap_or(22)
+                && t(&a.user) == t(&b.user)
+                && a.auth.as_deref().unwrap_or("password") == b.auth.as_deref().unwrap_or("password")
+        }
+    }
 }
 
 /// 사이드바에서 세션 하나의 자리: 순서대로 늘어놓은 세션과 그 그룹
@@ -350,6 +364,9 @@ impl VaultData {
             if let Some(e) = self.sessions.iter().find(|e| e.id == s.id || same_session(e, &s)) {
                 remap.insert(s.id.clone(), e.id.clone());
                 c.skipped += 1;
+                if !c.skipped_names.contains(&e.name) {
+                    c.skipped_names.push(e.name.clone());
+                }
                 continue;
             }
             if let Some(sec) = other.secrets.remove(&s.id) {
@@ -898,11 +915,18 @@ mod tests {
         });
 
         let mut other = VaultData::default();
-        // 같은 세션(id는 다르지만 이름·호스트·사용자·포트가 같다) → 건너뛴다
-        other.sessions.push(sample_session("a2"));
+        // 같은 세션(id와 이름은 다르지만 호스트·사용자·인증·폴더가 같다) → 건너뛴다
+        let mut a2 = sample_session("a2");
+        a2.name = "다른 PC에서 붙인 이름".into();
+        other.sessions.push(a2);
+        // 폴더만 다르면 다른 세션이다
+        let mut a3 = sample_session("a3");
+        a3.cwd = Some("/var/log".into());
+        other.sessions.push(a3);
         // 새 세션: 비밀번호와, 건너뛴 세션을 점프 호스트로 쓴다
         let mut b = sample_session("b");
         b.name = "db-01".into();
+        b.host = Some("10.0.1.30".into());
         b.jump_id = Some("a2".into());
         other.sessions.push(b);
         let mut sec = Secret::default();
@@ -923,8 +947,9 @@ mod tests {
         assert_eq!(
             c,
             MergeCount {
-                sessions: 1,
+                sessions: 2,
                 skipped: 1,
+                skipped_names: vec!["prod-web-01".into()],
                 groups: 1,
                 snippets: 0,
                 hosts: 1

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupSessions, layoutOf, moveGroup, moveSession, type Session, UNGROUPED_LABEL } from "./sessions";
+import { clusterTabs, groupSessions, layoutOf, moveGroup, moveSession, sessionKey, stackSessions, type Session, UNGROUPED_LABEL } from "./sessions";
 
 const s = (name: string, group: string | null = null): Session => ({ id: name, name, group, kind: "ssh" });
 
@@ -73,5 +73,31 @@ describe("직접 정한 순서", () => {
   it("빈 그룹으로도 옮긴다", () => {
     const secs = groupSessions(list, ["운영", "개발", "빈"], true);
     expect(layoutOf(moveSession(secs, "d", "빈", null)).sessions.at(-1)).toEqual({ id: "d", group: "빈" });
+  });
+});
+
+describe("같은 세션", () => {
+  const ssh = (id: string, extra: Partial<Session> = {}): Session => ({ id, name: id, group: null, kind: "ssh", host: "10.0.0.1", port: 22, user: "root", auth: "key", ...extra });
+
+  it("이름이 달라도 호스트·포트·사용자·인증·폴더가 같으면 같은 세션", () => {
+    expect(sessionKey(ssh("a"))).toBe(sessionKey(ssh("b", { name: "다른 이름", host: " 10.0.0.1 ", port: undefined })));
+  });
+
+  it("인증이나 폴더, 사용자가 다르면 다른 세션", () => {
+    expect(sessionKey(ssh("a"))).not.toBe(sessionKey(ssh("b", { auth: "password" })));
+    expect(sessionKey(ssh("a"))).not.toBe(sessionKey(ssh("b", { cwd: "/var/log" })));
+    expect(sessionKey(ssh("a"))).not.toBe(sessionKey(ssh("b", { user: "app" })));
+  });
+
+  it("같은 세션끼리 처음 나온 자리에 묶는다", () => {
+    const list = [ssh("a"), ssh("x", { host: "h2" }), ssh("b"), ssh("c", { auth: "agent" })];
+    expect(stackSessions(list).map((st) => st.map((s) => s.id))).toEqual([["a", "b"], ["x"], ["c"]]);
+  });
+
+  it("탭도 같은 세션끼리 나란히 모으고, 이미 모여 있으면 그대로 둔다", () => {
+    const key: Record<string, string> = { t1: "A", t2: "B", t3: "A", t4: "B", t5: "C" };
+    expect(clusterTabs(["t1", "t2", "t3", "t4", "t5"], (t) => key[t])).toEqual(["t1", "t3", "t2", "t4", "t5"]);
+    const done = ["t1", "t3", "t2"];
+    expect(clusterTabs(done, (t) => key[t])).toBe(done);
   });
 });

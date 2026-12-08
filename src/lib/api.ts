@@ -85,6 +85,19 @@ export interface TermExit {
 }
 
 /** 저장된 값이 없거나 틀렸을 때 터미널에서 다시 물어본 값. 저장하지 않는다. */
+/** 스크립트 바로 실행(SSH). 인자는 하나씩 그대로 스크립트에 넘어간다. */
+export interface ScriptRun {
+  name: string;
+  body: string;
+  args: string[];
+  /** 실행할 폴더(비우면 홈) */
+  dir?: string;
+  /** 비우면 접속 계정으로, 있으면 sudo로 그 사용자로(sudo 비밀번호를 반드시 다시 묻는다) */
+  sudoUser?: string;
+}
+
+export const SCRIPT_MAX = 256 * 1024;
+
 export interface OpenOptions {
   /** 세션에 사용자가 비어 있을 때 터미널에서 물어본 값 */
   user?: string;
@@ -94,6 +107,8 @@ export interface OpenOptions {
   promptKey?: string;
   /** 세션 없이 여는 로컬 셸의 셸 명령(설정의 기본 로컬 셸). 비우면 OS 기본 */
   shell?: string;
+  /** 셸 대신 실행할 스크립트. 저장된 비밀번호는 쓰지 않고 다시 묻는다 */
+  script?: ScriptRun;
 }
 
 /** 이 PC에서 고를 수 있는 셸 */
@@ -102,6 +117,8 @@ export interface MergeResult {
   sessions: number;
   /** 이미 있어서 건너뛴 세션 */
   skipped: number;
+  /** 이미 있던 세션 이름 */
+  skippedNames: string[];
   groups: number;
   snippets: number;
   hosts: number;
@@ -178,6 +195,10 @@ export interface Backend {
   vaultExport(dest: string, password?: string, appSettings?: string): Promise<void>;
   /** 가져온 파일에 들어 있던 앱 설정을 한 번 꺼낸다(없으면 null) */
   vaultTakeAppSettings(): Promise<string | null>;
+  /** 마스터 비밀번호를 다시 확인한다(비밀번호 없이 쓰는 중이면 그냥 통과) */
+  vaultVerifyPassword(password: string): Promise<void>;
+  /** 실행할 스크립트 파일(.sh·.txt)을 읽는다 */
+  scriptReadFile(path: string): Promise<{ name: string; body: string }>;
   /** 다른 보관함 파일의 내용을 지금 보관함에 더한다 */
   vaultMerge(src: string, password: string): Promise<MergeResult>;
   vaultImport(src: string, password: string): Promise<void>;
@@ -273,6 +294,8 @@ const tauriBackend: Backend = {
   vaultChangePassword: (oldPassword, newPassword) => invoke("vault_change_password", { oldPassword, newPassword }),
   vaultExport: (dest, password, appSettings) => invoke("vault_export", { dest, password: password ?? null, appSettings: appSettings ?? null }),
   vaultTakeAppSettings: () => invoke("vault_take_app_settings"),
+  vaultVerifyPassword: (password) => invoke("vault_verify_password", { password }),
+  scriptReadFile: (path) => invoke("script_read_file", { path }),
   vaultMerge: (src, password) => invoke("vault_merge", { src, password }),
   vaultImport: (src, password) => invoke("vault_import", { src, password }),
   vaultBackups: () => invoke("vault_backups"),
@@ -306,7 +329,7 @@ const tauriBackend: Backend = {
   sftpRemove: (id, path, isDir) => invoke("sftp_remove", { id, path, isDir }),
   sftpRename: (id, from, to) => invoke("sftp_rename", { id, from, to }),
   termOpen: (sessionId, cols, rows, opts) =>
-    invoke("term_open", { sessionId, cols, rows, password: opts?.password ?? null, passphrase: opts?.passphrase ?? null, user: opts?.user ?? null, promptKey: opts?.promptKey ?? null, shell: opts?.shell ?? null }),
+    invoke("term_open", { sessionId, cols, rows, password: opts?.password ?? null, passphrase: opts?.passphrase ?? null, user: opts?.user ?? null, promptKey: opts?.promptKey ?? null, shell: opts?.shell ?? null, script: opts?.script ?? null }),
   termAuthAnswer: (id, answers) => invoke("term_auth_answer", { id, answers }),
   onAuthPrompt: (cb) => listen<AuthPrompt>("term-auth-prompt", (e) => cb(e.payload)),
   sshConfigHosts: () => invoke("ssh_config_hosts"),
@@ -436,7 +459,16 @@ function createMockBackend(): Backend {
       if (password === "wrong") throw "비밀번호가 틀렸거나 파일이 손상되었습니다.";
       const fresh = !sessions.some((s) => s.id === "imp1");
       if (fresh) sessions = [...sessions, { id: "imp1", name: "imported-box", group: null, kind: "ssh", host: "10.9.9.9", port: 22, user: "me", auth: "agent" } as Session];
-      return { sessions: fresh ? 1 : 0, skipped: fresh ? 3 : 4, groups: 0, snippets: 0, hosts: 0, appSettings: exportedSettings };
+      const names = sessions.filter((s) => s.id !== "imp1").map((s) => s.name);
+      return { sessions: fresh ? 1 : 0, skipped: names.length + (fresh ? 0 : 1), skippedNames: fresh ? names : [...names, "imported-box"], groups: 0, snippets: 0, hosts: 0, appSettings: exportedSettings };
+    },
+    async vaultVerifyPassword(password) {
+      if (!password || password === "wrong") throw "마스터 비밀번호가 맞지 않습니다.";
+    },
+    async scriptReadFile(path) {
+      const name = path.split(/[\\/]/).pop() ?? path;
+      if (!/\.(sh|txt)$/i.test(name)) throw ".sh 파일이나 .txt 파일만 넣을 수 있습니다.";
+      return { name, body: `#!/bin/sh\necho "hello $1"\n` };
     },
     async vaultTakeAppSettings() {
       const s = pendingSettings;
@@ -617,6 +649,8 @@ function createMockBackend(): Backend {
       }
       if (s?.kind === "ssh" && !s.user?.trim() && !opts?.user) throw `ask:${JSON.stringify({ kind: "user", message: "" })}`;
       // 미리보기: 'test-only'만 맞는 비밀번호다. 다시 물어본 값은 무엇이든 맞는 것으로 친다.
+      // 미리보기: 스크립트 실행은 저장된 비밀번호를 쓰지 않고 반드시 다시 묻는다.
+      if (opts?.script && s?.kind === "ssh" && s.auth === "password" && !opts.password) throw `ask:${JSON.stringify({ kind: "password", message: "" })}`;
       if (s?.kind === "ssh" && s.auth === "password" && !opts?.password) {
         const stored = storedPasswords[s.id];
         if (stored !== "test-only") throw `ask:${JSON.stringify({ kind: "password", message: stored ? "비밀번호가 맞지 않습니다." : "" })}`;
@@ -625,6 +659,17 @@ function createMockBackend(): Backend {
       if (s?.kind === "ssh") {
         const tick = setInterval(() => latencySubs.forEach((cb) => cb({ id, ms: 20 + Math.round(Math.random() * 40) })), 2000);
         exitSubs.add(({ id: gone }) => gone === id && clearInterval(tick));
+      }
+      if (opts?.script) {
+        const r = opts.script;
+        const w = window as unknown as { __scriptRuns?: unknown[] };
+        (w.__scriptRuns ??= []).push({ sessionId, ...r });
+        setTimeout(() => {
+          emit(id, `\x1b[2m[SSHBook] ${r.name} 실행 · ${r.sudoUser ? `sudo -u ${r.sudoUser}` : "접속 계정"} · ${r.dir || "~"}\x1b[0m\r\n`);
+          emit(id, `args: ${r.args.map((a) => `[${a}]`).join(" ")}\r\n`);
+          emit(id, `\r\n\x1b[2m[SSHBook] 끝남 (종료 코드 0) · 이 탭은 셸로 남습니다.\x1b[0m\r\n${s?.name ?? "local"} $ `);
+        }, 50);
+        return id;
       }
       setTimeout(() => {
         emit(id, `\x1b[2m브라우저 미리보기입니다. 실제 연결은 Tauri 앱에서 동작합니다.\x1b[0m\r\n`);

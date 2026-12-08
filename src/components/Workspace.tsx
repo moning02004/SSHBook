@@ -37,7 +37,10 @@ interface Props {
   onPaneMenu: (paneId: string, x: number, y: number) => void;
   /** 칸의 + : 그 칸에 로컬 셸 탭을 연다 */
   onNewTab: (groupId: string) => void;
-  onTabDragStart: (e: MouseEvent, paneId: string) => void;
+  /** ids: 접힌 묶음을 끌 때 그 묶음의 탭 전부 */
+  onTabDragStart: (e: MouseEvent, paneId: string, ids?: string[]) => void;
+  /** 같은 세션인지 가리는 열쇠(같으면 탭을 한 묶음으로 보여 준다) */
+  tabKey: (paneId: string) => string;
   /** 끌고 있는 탭과 놓을 자리 */
   dragging: string | null;
   /** center: 칸 한가운데에 놓아 그 칸의 탭으로 넣는 경우 */
@@ -102,6 +105,8 @@ function GroupView(props: Props & { group: Group; multi: boolean }) {
   const broadcasting = desk.broadcast && multi && !desk.zoomed;
   const zoomed = desk.zoomed === g.id;
   const myDrop = drop && drop.groupId === g.id ? drop : null;
+  // 묶음마다 마지막으로 본 탭(접힌 묶음을 누르면 그 탭으로 간다)
+  const lastSeen = useRef(new Map<string, string>());
 
   const openMenu = (e: MouseEvent) => {
     e.preventDefault();
@@ -119,11 +124,7 @@ function GroupView(props: Props & { group: Group; multi: boolean }) {
     .filter(Boolean)
     .join(" ");
 
-  return (
-    <section className={cls} data-group-id={g.id} aria-label={tx("{0} 칸", tabTitle(info))} onMouseDown={() => props.onActivateGroup(g.id)}>
-      <div className="group-bar" data-group-bar={g.id}>
-        <div className="group-tabs" role="tablist" aria-label={tx("이 칸의 탭")}>
-          {g.tabs.map((t, i) => {
+  const renderTab = (t: string, i: number, folded = false) => {
             const p = panes[t];
             const st = paneStatus(t);
             const tcls = [
@@ -141,6 +142,7 @@ function GroupView(props: Props & { group: Group; multi: boolean }) {
               <div
                 key={t}
                 data-tab-pane={t}
+                data-folded={folded || undefined}
                 className={tcls}
                 title={p?.customTitle ? `${p.title} · ${p.sub}` : p?.sub}
                 onMouseDown={(e) => {
@@ -197,7 +199,76 @@ function GroupView(props: Props & { group: Group; multi: boolean }) {
                 </button>
               </div>
             );
-          })}
+          };
+
+  // 같은 세션의 탭은 나란히 모여 있다(App이 맞춰 둔다). 보고 있는 탭이 없는 묶음은 한 칸으로 접는다.
+  const runs: { key: string; ids: string[]; start: number }[] = [];
+  g.tabs.forEach((t, i) => {
+    const k = props.tabKey(t);
+    const last = runs[runs.length - 1];
+    if (last && last.key === k) last.ids.push(t);
+    else runs.push({ key: k, ids: [t], start: i });
+  });
+  lastSeen.current.set(props.tabKey(id), id);
+
+  const renderRun = (run: (typeof runs)[number], n: number) => {
+    if (run.ids.length === 1) return renderTab(run.ids[0], run.start);
+    const open = run.ids.includes(g.active);
+    const seen = lastSeen.current.get(run.key);
+    const rep = seen && run.ids.includes(seen) ? seen : run.ids[0];
+    const p = panes[rep];
+    const lastRun = n === runs.length - 1;
+    const chip = [
+      "gtab",
+      "stack-chip",
+      p?.color ? `env-tab env-${p.color}` : "",
+      dragging && run.ids.includes(dragging) ? "drag-source" : "",
+      !open && myDrop?.kind === "bar" && myDrop.index === run.start ? "drop-before" : "",
+      !open && lastRun && myDrop?.kind === "bar" && myDrop.index === g.tabs.length && !myDrop.center ? "drop-after" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return (
+      <div key={`stack:${run.ids[0]}`} className={`gtab-stack${open ? " open" : ""}`}>
+        <div
+          className={chip}
+          data-tab-pane={open ? undefined : rep}
+          data-tab-span={run.ids.length}
+          title={tx("같은 세션 탭 {0}개 · 눌러서 펼치기", run.ids.length)}
+          onMouseDown={(e) => {
+            if (e.button === 1) return e.preventDefault();
+            props.onTabDragStart(e, rep, run.ids);
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            props.onTabMenu(rep, e.clientX, e.clientY);
+          }}
+        >
+          {open ? (
+            <span className="stack-count" aria-label={tx("같은 세션 탭 {0}개", run.ids.length)}>
+              {run.ids.length}
+            </span>
+          ) : (
+            <button role="tab" aria-selected={false} aria-expanded={false} className="gtab-label" onClick={() => props.onActivateTab(rep)}>
+              <StatusDot status={paneStatus(rep)} />
+              <span className="t">{tabTitle(p)}</span>
+              <span className="stack-count">{run.ids.length}</span>
+            </button>
+          )}
+        </div>
+        <div className="gtab-stack-items" inert={!open}>
+          <div className="gtab-stack-inner">{run.ids.map((t, j) => renderTab(t, run.start + j, !open))}</div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <section className={cls} data-group-id={g.id} aria-label={tx("{0} 칸", tabTitle(info))} onMouseDown={() => props.onActivateGroup(g.id)}>
+      <div className="group-bar" data-group-bar={g.id}>
+        <div className="group-tabs" role="tablist" aria-label={tx("이 칸의 탭")}>
+          {runs.map(renderRun)}
           <button className="icon-btn ghost gnew" aria-label={tx("이 칸에 새 탭 (로컬 셸)")} title={tx("이 칸에 새 탭 (로컬 셸)")} onClick={() => props.onNewTab(g.id)}>
             <IconPlus width={13} height={13} />
           </button>

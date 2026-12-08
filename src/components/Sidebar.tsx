@@ -6,6 +6,8 @@ import {
   layoutOf,
   moveGroup,
   moveSession,
+  sessionKey,
+  stackSessions,
   UNGROUPED_LABEL,
   type Group,
   type Session,
@@ -38,7 +40,8 @@ interface Props {
 
 const COLLAPSED_KEY = "sshbook.collapsedGroups";
 
-type Dragged = { kind: "session"; id: string } | { kind: "group"; name: string };
+/** stack: 같은 세션 묶음 전체 */
+type Dragged = { kind: "session"; id: string } | { kind: "stack"; ids: string[] } | { kind: "group"; name: string };
 type DropTarget = { kind: "session"; group: string | null; beforeId: string | null } | { kind: "group"; before: string | null };
 
 /** 섹션 제목 → 그룹 이름(제목 없음·'그룹 없음'은 null) */
@@ -104,7 +107,9 @@ export function Sidebar({ sessions, groups, manualOrder, onReorder, connected, s
     if (!row) return { kind: "session", group, beforeId: null };
     const r = row.getBoundingClientRect();
     if (y < r.top + r.height / 2) return { kind: "session", group, beforeId: row.dataset.sessionId ?? null };
-    const next = row.nextElementSibling as HTMLElement | null;
+    // 아래 절반이면 다음에 보이는 다른 세션 앞(접힌 묶음 안의 줄은 건너뛴다)
+    const rows = [...secEl.querySelectorAll<HTMLElement>("[data-session-id]")].filter((x) => !x.closest(".session-stack:not(.open) .stack-items"));
+    const next = rows.slice(rows.indexOf(row) + 1).find((x) => x.dataset.sessionId !== row.dataset.sessionId);
     return { kind: "session", group, beforeId: next?.dataset.sessionId ?? null };
   };
 
@@ -138,16 +143,111 @@ export function Sidebar({ sessions, groups, manualOrder, onReorder, connected, s
       setTimeout(() => (swallowClick.current = false), 0);
       if (!target) return;
       const secs = latest.current;
+      const t = target;
       const next =
-        what.kind === "session" && target.kind === "session"
-          ? moveSession(secs, what.id, target.group, target.beforeId)
-          : what.kind === "group" && target.kind === "group"
-            ? moveGroup(secs, what.name, target.before)
+        what.kind === "session" && t.kind === "session"
+          ? moveSession(secs, what.id, t.group, t.beforeId)
+          : what.kind === "stack" && t.kind === "session"
+            ? // 묶음은 통째로 옮긴다(놓은 자리가 묶음 안이면 그대로)
+              t.beforeId && what.ids.includes(t.beforeId)
+              ? secs
+              : what.ids.reduce((acc, id) => moveSession(acc, id, t.group, t.beforeId), secs)
+          : what.kind === "group" && t.kind === "group"
+            ? moveGroup(secs, what.name, t.before)
             : secs;
       if (next !== secs) onReorder(layoutOf(next));
     };
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
+  };
+
+  // ---- 같은 세션 묶음: 누르면 펼치고, 다른 세션을 누르면 접는다(한 번에 하나만 펼친다) ----
+  const [openStack, setOpenStack] = useState<string | null>(null);
+  const stackId = (title: string | null, s: Session) => `${title ?? ""}|${sessionKey(s)}`;
+
+  const renderRow = (s: Session, stack: string | null, head = false) => (
+              <div
+                key={s.id}
+                data-session-id={s.id}
+                className={`session-row${s.id === selectedId ? " selected" : ""}${s.color ? ` env-row env-${s.color}` : ""}${dragged?.kind === "session" && dragged.id === s.id ? " dragging" : ""}${drop?.kind === "session" && drop.beforeId === s.id && !head ? " drop-before" : ""}`}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  onMenu(s, e.clientX, e.clientY);
+                }}
+              >
+                <button
+                  className="session"
+                  onClick={() => {
+                    // 묶음 밖의 세션을 누르면 펼친 묶음을 접는다.
+                    setOpenStack((cur) => (cur === stack ? cur : null));
+                    onOpen(s);
+                  }}
+                  // 휠 클릭은 새 탭. 누를 때 막아야 브라우저 자동 스크롤이 뜨지 않는다.
+                  onMouseDown={(e) => {
+                    if (e.button === 1) e.preventDefault();
+                    else startDrag(e, { kind: "session", id: s.id });
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button !== 1) return;
+                    e.preventDefault();
+                    onOpenNew(s);
+                  }}
+                  title={tx("{0} 연결 (열린 탭이 있으면 그 탭으로, 휠 클릭은 새 탭, 끌어서 순서 바꾸기)", s.name)}
+                >
+                  <span className={`dot${connected.has(s.id) ? " on" : ""}`} />
+                  <span className="meta">
+                    <span className="name">{s.name}</span>
+                    <span className="sub">{describeSession(s)}</span>
+                  </span>
+                </button>
+                <button className="icon-btn ghost edit" aria-label={tx("{0} 편집", s.name)} title={tx("편집")} onClick={() => onEdit(s)}>
+                  <IconEdit width={14} height={14} />
+                </button>
+              </div>
+  );
+
+  const renderStack = (st: Session[], title: string | null) => {
+    const first = st[0];
+    const id = stackId(title, first);
+    const open = openStack === id;
+    const selected = st.some((s) => s.id === selectedId);
+    const ids = st.map((s) => s.id);
+    return (
+      <div key={`stack:${first.id}`} className={`session-stack${open ? " open" : ""}`}>
+        <div
+          data-session-id={first.id}
+          className={`session-row stack-head${selected && !open ? " selected" : ""}${first.color ? ` env-row env-${first.color}` : ""}${dragged?.kind === "stack" && dragged.ids[0] === first.id ? " dragging" : ""}${drop?.kind === "session" && drop.beforeId === first.id ? " drop-before" : ""}`}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onMenu(first, e.clientX, e.clientY);
+          }}
+        >
+          <button
+            className="session"
+            aria-expanded={open}
+            onClick={() => setOpenStack(open ? null : id)}
+            onMouseDown={(e) => {
+              if (e.button === 1) e.preventDefault();
+              else startDrag(e, { kind: "stack", ids });
+            }}
+            title={tx("같은 세션 {0}개 (인증·주소·폴더가 같음) · 눌러서 펼치기", st.length)}
+          >
+            <span className={`dot${st.some((s) => connected.has(s.id)) ? " on" : ""}`} />
+            <span className="meta">
+              <span className="name">{first.name}</span>
+              <span className="sub">{describeSession(first)}</span>
+            </span>
+            <span className="stack-count" aria-label={tx("{0}개", st.length)}>
+              {st.length}
+            </span>
+            <span className="chevron" aria-hidden />
+          </button>
+        </div>
+        <div className="stack-items" inert={!open}>
+          <div className="stack-inner">{st.map((s) => renderRow(s, id, s.id === first.id))}</div>
+        </div>
+      </div>
+    );
   };
 
   // 그룹을 끌 때 before가 없으면 '그룹 없음' 위, 그것도 없으면 마지막 그룹 아래에 선을 긋는다.
@@ -248,42 +348,7 @@ export function Sidebar({ sessions, groups, manualOrder, onReorder, connected, s
             {!folded && (
             <div className={sec.title ? "group-items" : undefined}>
             {sec.sessions.length === 0 && <p className="group-empty">{tx("세션이 없습니다.")}</p>}
-            {sec.sessions.map((s) => (
-              <div
-                key={s.id}
-                data-session-id={s.id}
-                className={`session-row${s.id === selectedId ? " selected" : ""}${s.color ? ` env-row env-${s.color}` : ""}${dragged?.kind === "session" && dragged.id === s.id ? " dragging" : ""}${drop?.kind === "session" && drop.beforeId === s.id ? " drop-before" : ""}`}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  onMenu(s, e.clientX, e.clientY);
-                }}
-              >
-                <button
-                  className="session"
-                  onClick={() => onOpen(s)}
-                  // 휠 클릭은 새 탭. 누를 때 막아야 브라우저 자동 스크롤이 뜨지 않는다.
-                  onMouseDown={(e) => {
-                    if (e.button === 1) e.preventDefault();
-                    else startDrag(e, { kind: "session", id: s.id });
-                  }}
-                  onAuxClick={(e) => {
-                    if (e.button !== 1) return;
-                    e.preventDefault();
-                    onOpenNew(s);
-                  }}
-                  title={tx("{0} 연결 (열린 탭이 있으면 그 탭으로, 휠 클릭은 새 탭, 끌어서 순서 바꾸기)", s.name)}
-                >
-                  <span className={`dot${connected.has(s.id) ? " on" : ""}`} />
-                  <span className="meta">
-                    <span className="name">{s.name}</span>
-                    <span className="sub">{describeSession(s)}</span>
-                  </span>
-                </button>
-                <button className="icon-btn ghost edit" aria-label={tx("{0} 편집", s.name)} title={tx("편집")} onClick={() => onEdit(s)}>
-                  <IconEdit width={14} height={14} />
-                </button>
-              </div>
-            ))}
+            {stackSessions(sec.sessions).map((st) => (st.length === 1 ? renderRow(st[0], null) : renderStack(st, sec.title)))}
             </div>
             )}
           </div>

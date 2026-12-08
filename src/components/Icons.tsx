@@ -111,3 +111,6 @@ export const IconEyeOff = (p: SVGProps<SVGSVGElement>) => (
     <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" /><path d="M3 3l18 18" />
   </svg>
 );
+export const IconPlay = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><path d="M7 5l12 7-12 7z" /></svg>
+);
