@@ -531,6 +531,10 @@ fn config() -> Arc<client::Config> {
         inactivity_timeout: None,
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
+        // 키 하나가 작은 패킷 하나다. russh 기본값(Nagle 켬)이면 앞 패킷의 ACK가 올 때까지 다음 키를 모아 두어서,
+        // 서버가 늦게 답할 때(Claude Code가 화면을 그리는 중 등) 입력이 늦게 몰려 들어가 씹힌 것처럼 보였다.
+        // OpenSSH·PuTTY처럼 끈다(TCP_NODELAY).
+        nodelay: true,
         ..Default::default()
     })
 }
@@ -1058,6 +1062,12 @@ mod tests {
         assert!(r.check().is_err());
         r.body = "a".repeat(SCRIPT_MAX + 1);
         assert!(r.check().is_err());
+    }
+
+    #[test]
+    fn keystrokes_go_out_without_waiting_for_acks() {
+        // Nagle이 켜져 있으면 빠르게 친 키가 서버 ACK를 기다리며 모였다가 한꺼번에 간다.
+        assert!(config().nodelay);
     }
     use russh::server::{self, Auth as SAuth, Msg, Session as SSession};
     use russh::{Channel, ChannelId};
