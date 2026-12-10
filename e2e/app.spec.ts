@@ -317,7 +317,8 @@ test("한글 조합 입력은 완성된 글자로 한 번만 보낸다", async (
   expect(sent.join("")).not.toContain("ㅎ");
 });
 
-// macOS WebKit은 한글 조합 중에도 실제 키 코드(229가 아닌)를 보낼 때가 있다(이슈 #7).
+// 조합 이벤트를 쓰는 입력기가 조합 중에 실제 키 코드(229가 아닌)를 보내는 경우.
+// (맥 시스템 한글 입력기는 조합 이벤트를 쓰지 않는다. 아래 "맥 한글 입력기" 테스트를 보라.)
 async function typeHangulLikeWebKit(page: Page, steps: [string, string][], end: string, shiftEnterBeforeEnd: boolean) {
   return page.locator(".xterm-helper-textarea").last().evaluate(
     async (el, { steps, end, shiftEnterBeforeEnd }) => {
@@ -354,12 +355,145 @@ async function typeHangulLikeWebKit(page: Page, steps: [string, string][], end: 
   );
 }
 
-test("한글 조합 중 키 코드가 229가 아니어도 자모가 잘리지 않는다 (맥)", async ({ page }) => {
+/** 맥에서 연 것처럼 한다(맥에서만 붙는 한글 처리를 시험할 때) */
+async function pretendMac(page: Page) {
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "platform", { get: () => "MacIntel" }));
+}
+
+// 조합 이벤트를 쓰는 입력기는 맥(구름 입력기 등)에서도 맥 한글 처리와 상관없이 그대로 돼야 한다.
+for (const mac of [false, true]) {
+  const on = mac ? " (맥)" : "";
+  test(`한글 조합 중 키 코드가 229가 아니어도 자모가 잘리지 않는다${on}`, async ({ page }) => {
+    if (mac) await pretendMac(page);
+    await createVault(page);
+    await openLocal(page);
+    // 가 → 간 → 가나(앞 글자 확정 없이 한 조합 안에서) → 가낟 → 가나다
+    const sent = await typeHangulLikeWebKit(page, [["r", "ㄱ"], ["k", "가"], ["s", "간"], ["k", "가나"], ["e", "가낟"], ["k", "가나다"]], "가나다", false);
+    expect(sent).toBe("가나다");
+  });
+
+  test(`한글 조합 중 Shift+Enter는 마지막 글자를 보낸 뒤에 줄을 바꾼다${on}`, async ({ page }) => {
+    if (mac) await pretendMac(page);
+    await createVault(page);
+    await openLocal(page);
+    const sent = await typeHangulLikeWebKit(page, [["e", "ㄷ"], ["k", "다"]], "다", true);
+    expect(sent).toBe("다\x1b\r");
+  });
+}
+
+test("맥 한글 입력기(조합 이벤트 없이 글자를 바꿔 끼움)도 완성된 글자로 보내고, 조합 중인 글자를 커서 자리에 보여 준다", async ({ page }) => {
+  await pretendMac(page);
   await createVault(page);
   await openLocal(page);
-  // 가 → 간 → 가나(앞 글자 확정 없이 한 조합 안에서) → 가낟 → 가나다
-  const sent = await typeHangulLikeWebKit(page, [["r", "ㄱ"], ["k", "가"], ["s", "간"], ["k", "가나"], ["e", "가낟"], ["k", "가나다"]], "가나다", false);
-  expect(sent).toBe("가나다");
+  const r = await page.locator(".xterm-helper-textarea").last().evaluate(async (el) => {
+    const { api } = await import("/src/lib/api.ts" as string);
+    const out: string[] = [];
+    api.termWrite = async (_id: string, data: string) => void out.push(data);
+    const ta = el as HTMLTextAreaElement;
+    ta.focus();
+    const wait = (ms: number) => new Promise((res) => setTimeout(res, ms));
+    const view = () => {
+      const v = [...document.querySelectorAll<HTMLElement>(".composition-view")].pop()!;
+      return v.classList.contains("active") ? v.textContent : "";
+    };
+    // 입력기가 입력 칸을 바꾼다. 새 글자는 끝에 넣고, 다시 조합한 글자는 마지막 글자를 바꿔 끼운다.
+    const edit = (inputType: string, data: string) => {
+      ta.value = inputType === "insertText" ? ta.value + data : ta.value.slice(0, -1) + data;
+      ta.dispatchEvent(new InputEvent("input", { inputType, data, bubbles: true, composed: true }));
+    };
+    const key = (type: string, k: string, keyCode: number, init: KeyboardEventInit = {}) =>
+      ta.dispatchEvent(new KeyboardEvent(type, { key: k, keyCode, bubbles: true, cancelable: true, composed: true, ...init }));
+    // 입력기가 처리하지 않은 키(스페이스, Enter): keydown → keypress(글자 키) → input → keyup
+    const press = (k: string, keyCode: number, text: string | null, init: KeyboardEventInit = {}) => {
+      key("keydown", k, keyCode, init);
+      if (text) {
+        key("keypress", k, keyCode, { charCode: text.charCodeAt(0), ...init });
+        edit("insertText", text);
+      }
+      key("keyup", k, keyCode, init);
+    };
+    // 자모 하나: 실제 맥 WebKit처럼 입력이 먼저 오고 키 코드 229인 keydown이 뒤따른다.
+    // keyup은 빠르게 칠 때처럼 다음 입력 뒤로 미룰 수 있다.
+    let lastUp: string | null = null;
+    const jamo = async (k: string, fast: boolean, ...edits: [string, string][]) => {
+      for (const [t, d] of edits) edit(t, d);
+      if (lastUp) key("keyup", lastUp, 229);
+      key("keydown", k, 229);
+      lastUp = k;
+      if (!fast) {
+        key("keyup", k, 229);
+        lastUp = null;
+      }
+      await wait(5);
+    };
+    const T = "insertText";
+    const R = "insertReplacementText";
+    const views: string[] = [];
+    // 가나다: 천천히
+    await jamo("ㄱ", false, [T, "ㄱ"]);
+    await jamo("ㅏ", false, [R, "가"]);
+    await jamo("ㄴ", false, [R, "간"]);
+    views.push(view());
+    // 조합 중인 글자는 xterm 입력 칸(입력기 후보 창이 붙는 자리)과 같은 커서 자리에 그린다.
+    const v = [...document.querySelectorAll<HTMLElement>(".composition-view")].pop()!;
+    const at = [v.style.left, v.style.top, ta.style.left, ta.style.top].map(parseFloat);
+    await jamo("ㅏ", false, [R, "가"], [T, "나"]);
+    await jamo("ㄷ", false, [R, "낟"]);
+    await jamo("ㅏ", false, [R, "나"], [T, "다"]);
+    views.push(view());
+    const slow = out.join("");
+    press(" ", 32, " ");
+    // 안녕: 빠르게(앞 키를 떼기 전에 다음 입력이 온다)
+    await jamo("ㅇ", true, [T, "ㅇ"]);
+    await jamo("ㅏ", true, [R, "아"]);
+    await jamo("ㄴ", true, [R, "안"]);
+    await jamo("ㄴ", true, [T, "ㄴ"]);
+    await jamo("ㅕ", true, [R, "녀"]);
+    await jamo("ㅇ", true, [R, "녕"]);
+    if (lastUp) key("keyup", lastUp, 229);
+    lastUp = null;
+    // Shift+Enter: 마지막 글자 뒤에 줄바꿈. 그다음 글자는 줄바꿈 뒤에.
+    press("Enter", 13, null, { shiftKey: true });
+    await jamo("ㄱ", false, [T, "ㄱ"]);
+    await jamo("ㅏ", false, [R, "가"]);
+    // 메뉴로 붙여넣어도 조합 중이던 글자가 먼저 간다.
+    const clip = new DataTransfer();
+    clip.setData("text/plain", "x");
+    ta.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clip, bubbles: true, cancelable: true, composed: true }));
+    press("Enter", 13, null);
+    await wait(50);
+    views.push(view());
+    return { slow, sent: out.join(""), views, at };
+  });
+  expect(r.slow).toBe("가나");
+  expect(r.sent).toBe("가나다 안녕\x1b\r가x\r");
+  expect(r.views).toEqual(["간", "다", ""]);
+  const [vl, vt, tl, tt] = r.at;
+  expect(vl).toBeGreaterThan(0);
+  expect(Math.abs(vl - tl)).toBeLessThan(0.5);
+  expect(Math.abs(vt - tt)).toBeLessThan(0.5);
+});
+
+test("맥 한글 입력기: 위로 올려 보던 중에 한글을 치면 맨 아래로 내려가 조합 중인 글자를 보여 준다", async ({ page }) => {
+  await pretendMac(page);
+  await createVault(page);
+  await openLocal(page);
+  // 줄을 많이 찍어 첫 프롬프트를 화면 밖으로 밀어낸 뒤, 위로 올려 다시 본다.
+  for (let i = 0; i < 60; i++) await page.keyboard.press("Enter");
+  await expect(terminal(page)).not.toContainText("localhost $");
+  await page.keyboard.press("Shift+PageUp");
+  await page.keyboard.press("Shift+PageUp");
+  await expect(terminal(page)).toContainText("localhost $");
+  const shown = await page.locator(".xterm-helper-textarea").last().evaluate((el) => {
+    const ta = el as HTMLTextAreaElement;
+    ta.value += "ㄱ";
+    ta.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "ㄱ", bubbles: true, composed: true }));
+    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "ㄱ", keyCode: 229, bubbles: true, cancelable: true, composed: true }));
+    const v = [...document.querySelectorAll<HTMLElement>(".composition-view")].pop()!;
+    return v.classList.contains("active") ? v.textContent : "";
+  });
+  expect(shown).toBe("ㄱ");
+  await expect(terminal(page)).not.toContainText("localhost $");
 });
 
 test("SSH 서버 답이 늦어도 친 글자를 먼저 흐리게 보여 주고, 비밀번호는 보여 주지 않는다", async ({ page }) => {
@@ -441,13 +575,6 @@ test("SSH 서버 답이 늦어도 친 글자를 먼저 흐리게 보여 주고, 
   }
   await expect(terminal(page)).not.toContainText("secret");
   await expect(page.locator(".typeahead > *")).toHaveCount(0);
-});
-
-test("한글 조합 중 Shift+Enter는 마지막 글자를 보낸 뒤에 줄을 바꾼다", async ({ page }) => {
-  await createVault(page);
-  await openLocal(page);
-  const sent = await typeHangulLikeWebKit(page, [["e", "ㄷ"], ["k", "다"]], "다", true);
-  expect(sent).toBe("다\x1b\r");
 });
 
 test("~/.ssh/config에서 없는 호스트만 가져온다", async ({ page }) => {

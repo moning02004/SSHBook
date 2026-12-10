@@ -14,6 +14,7 @@ import { parseCwdReport, parseOsc52 } from "./osc";
 import { fontStack, getSettings, subscribeSettings, type Settings } from "./settings";
 import { terminalThemes, type ThemeName } from "./theme";
 import { tx } from "./i18n";
+import { attachMacHangul, type MacHangulHandle } from "./macHangul";
 import { attachPreview, type Preview } from "./typeahead";
 
 const termOptions = (s: Settings) => ({
@@ -91,6 +92,8 @@ export interface PaneEntry {
   /** 조합이 막 끝나 xterm이 아직 그 글자를 보내지 않았다(다음 틱까지) */
   flushPending: boolean;
   imeWired: boolean;
+  /** 맥 한글 입력 처리(맥에서만) */
+  macHangul: MacHangulHandle | null;
   /** 입력 미리보기(SSH 창만). 서버가 글자를 돌려주기 전에 친 글자를 먼저 보여 준다. */
   preview: Preview | null;
 }
@@ -451,6 +454,8 @@ export function wireIme(e: PaneEntry) {
   const ta = e.term.textarea;
   if (e.imeWired || !ta) return;
   e.imeWired = true;
+  // 맥 한글 입력기는 조합 이벤트 없이 입력 칸의 글자를 바꿔 끼운다. xterm보다 먼저 받아 완성된 글자로 보낸다.
+  if (isMacPlatform) e.macHangul = attachMacHangul(e.term, e.host);
   ta.addEventListener("compositionstart", () => {
     e.composing = true;
   });
@@ -637,6 +642,7 @@ export function getPane(paneId: string, sessionId: string | null, autoConnect = 
     pendingNewline: false,
     flushPending: false,
     imeWired: false,
+    macHangul: null,
     preview: null,
     backendId: Promise.resolve(null),
   };
@@ -737,6 +743,7 @@ export async function disposePane(paneId: string) {
   }
   webgl.delete(paneId);
   e.preview?.dispose();
+  e.macHangul?.dispose();
   e.term.dispose();
   e.host.remove();
 }
@@ -776,6 +783,8 @@ export async function pasteInto(paneId: string) {
 
 /** 제어 문자를 빼고, 줄바꿈이 실행될 수 있으면 먼저 묻는다. */
 function safePaste(e: PaneEntry, text: string) {
+  // 맥에서 조합 중이던 글자가 있으면 붙여 넣을 글보다 먼저 보낸다.
+  e.macHangul?.commit();
   const clean = sanitizePaste(text);
   if (!clean) return;
   const targets = broadcastOf.get(e.paneId)?.length ?? 1;
@@ -791,6 +800,7 @@ export async function dropPaths(paneId: string, paths: string[]): Promise<boolea
   // SSH 창이면 백엔드가 거절한다.
   const text = await api.termDropText(e.liveId, paths).catch(() => "");
   if (!text) return false;
+  e.macHangul?.commit();
   e.term.paste(text);
   e.term.focus();
   return true;
@@ -880,6 +890,7 @@ export function onSearchResults(paneId: string, cb: (index: number, count: numbe
 export function insertCommand(paneId: string, command: string, run: boolean) {
   const e = entries.get(paneId);
   if (!e) return;
+  e.macHangul?.commit();
   e.term.paste(command);
   if (run) e.term.input("\r", true);
   e.term.focus();
