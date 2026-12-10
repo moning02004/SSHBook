@@ -14,6 +14,7 @@ import { parseCwdReport, parseOsc52 } from "./osc";
 import { fontStack, getSettings, subscribeSettings, type Settings } from "./settings";
 import { terminalThemes, type ThemeName } from "./theme";
 import { tx } from "./i18n";
+import { attachPreview, type Preview } from "./typeahead";
 
 const termOptions = (s: Settings) => ({
   fontFamily: fontStack(s.fontFamily),
@@ -38,6 +39,7 @@ subscribeSettings((s) => {
     else detachGpuRenderer(e);
     syncCellWidth(e);
     refit(e);
+    if (!s.inputPreview) e.preview?.reset();
   });
 });
 
@@ -89,6 +91,8 @@ export interface PaneEntry {
   /** 조합이 막 끝나 xterm이 아직 그 글자를 보내지 않았다(다음 틱까지) */
   flushPending: boolean;
   imeWired: boolean;
+  /** 입력 미리보기(SSH 창만). 서버가 글자를 돌려주기 전에 친 글자를 먼저 보여 준다. */
+  preview: Preview | null;
 }
 
 const entries = new Map<string, PaneEntry>();
@@ -116,6 +120,7 @@ function setStatus(e: PaneEntry, s: PaneStatus) {
   if (s !== "live") {
     e.liveId = null;
     e.latency = null;
+    e.preview?.reset();
   }
   notify();
 }
@@ -145,6 +150,8 @@ export function setBroadcastGroups(groups: string[][]) {
 function sendInput(from: PaneEntry, data: string) {
   const group = broadcastOf.get(from.paneId);
   const targets = group ? group.map((id) => entries.get(id)) : [from];
+  // 미리보기는 친 창에만 보인다(동시 입력으로 함께 받는 창은 서버 답을 그대로 기다린다).
+  if (from.liveId && getSettings().inputPreview) from.preview?.typed(data);
   for (const e of targets) if (e?.liveId) void api.termWrite(e.liveId, data);
 }
 
@@ -167,7 +174,8 @@ async function wireEvents() {
   wired = true;
   await api.onTermData(({ id, data }) => {
     const e = byBackend.get(id);
-    if (e) return e.term.write(fromB64(data));
+    // 서버 화면이 바뀌면 미리 보여 준 글자를 맞춰 본다.
+    if (e) return e.term.write(fromB64(data), e.preview ? () => e.preview?.sync() : undefined);
     const buf = early.get(id) ?? [];
     if (buf.length < 256) buf.push(fromB64(data));
     early.set(id, buf);
@@ -458,6 +466,12 @@ export function wireIme(e: PaneEntry) {
   });
 }
 
+/** SSH 창에 입력 미리보기를 붙인다. 화면에 붙인 뒤(term.open 뒤) 부른다. */
+export function wirePreview(e: PaneEntry, ssh: boolean) {
+  if (!ssh || e.preview) return;
+  e.preview = attachPreview(e.term, () => getSettings().inputPreview);
+}
+
 /**
  * 화면에 붙은 터미널을 GPU(WebGL)로 그린다. 기본(DOM) 방식은 글자마다 요소를 만들어서
  * 화면 전체를 자주 다시 그리는 프로그램에서 버벅인다. WebGL을 못 쓰거나 GPU가 문맥을
@@ -623,6 +637,7 @@ export function getPane(paneId: string, sessionId: string | null, autoConnect = 
     pendingNewline: false,
     flushPending: false,
     imeWired: false,
+    preview: null,
     backendId: Promise.resolve(null),
   };
   entries.set(paneId, entry);
@@ -721,6 +736,7 @@ export async function disposePane(paneId: string) {
     await api.termClose(id).catch(() => {});
   }
   webgl.delete(paneId);
+  e.preview?.dispose();
   e.term.dispose();
   e.host.remove();
 }

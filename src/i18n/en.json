@@ -722,5 +722,7 @@
  "다른 PC에서 가져오기": "Import from another PC",
  "다른 PC에서 내보낸 파일(.sshbook)을 엽니다. 지금 것에 없는 것만 더하거나(추가하기), 통째로 바꿀(덮어쓰기) 수 있습니다.": "Opens a file (.sshbook) exported on another PC. Add only what is missing here (Add), or replace everything (Overwrite).",
  "파일 가져오기": "Import file",
- "호스트 가져오기": "Import hosts"
+ "호스트 가져오기": "Import hosts",
+ "SSH 입력 미리보기": "SSH typing preview",
+ "서버 응답이 늦어도 친 글자를 커서 자리에 바로 흐리게 보여 주고, 서버가 그 글자를 그리면 보통 글자로 바뀝니다. 비밀번호처럼 서버가 글자를 보여 주지 않는 곳에서는 보이지 않습니다.": "Shows what you type at the cursor right away, dimmed, even when the server is slow, and switches to normal text once the server draws it. Nothing is shown where the server hides input, such as password prompts."
 }

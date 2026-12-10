@@ -362,6 +362,87 @@ test("한글 조합 중 키 코드가 229가 아니어도 자모가 잘리지 �
   expect(sent).toBe("가나다");
 });
 
+test("SSH 서버 답이 늦어도 친 글자를 먼저 흐리게 보여 주고, 비밀번호는 보여 주지 않는다", async ({ page }) => {
+  await createVault(page);
+  await page.getByTitle("prod-web-01 연결").click();
+  await expect(terminal(page)).toContainText("처음 연결하는 서버");
+  await page.keyboard.type("yes");
+  await page.keyboard.press("Enter");
+  await expect(terminal(page)).toContainText("prod-web-01 $");
+  // 느린 서버: 친 글자를 1.5초 뒤에 돌려준다.
+  await page.evaluate(() => ((window as unknown as { __echoDelay: number }).__echoDelay = 1500));
+  const typed = page.locator(".typeahead .typed");
+  const shown = () => typed.allTextContents().then((t) => t.join(""));
+  const line = () => terminal(page).locator("div").filter({ hasText: "prod-web-01 $" }).last();
+
+  // 줄의 첫 글자는 서버가 돌려주는지 모르니 보여 주지 않는다.
+  await page.keyboard.type("e");
+  await page.waitForTimeout(200);
+  expect(await shown()).toBe("");
+  await expect(line()).toHaveText(/\$ e\s*$/);
+
+  // 서버가 돌려주는 줄이면 바로 보여 준다(서버 답보다 먼저).
+  await page.keyboard.type("cho 한");
+  await expect.poll(shown, { timeout: 1000 }).toBe("cho한");
+  await expect(page.locator(".typeahead .typeahead-cursor")).toHaveCount(1);
+  await expect(line()).toHaveText(/\$ e\s*$/);
+  // 서버가 그리면 걷는다.
+  await expect(line()).toHaveText(/\$ echo 한\s*$/, { timeout: 4000 });
+  await expect.poll(shown).toBe("");
+  await expect(page.locator(".typeahead > *")).toHaveCount(0);
+
+  // 지우기도 미리 보여 준다(한글은 두 칸을 비운다).
+  await page.keyboard.press("Backspace");
+  await expect(page.locator(".typeahead .typeahead-cursor")).toHaveCount(1);
+  await expect(line()).toHaveText(/\$ echo 한\s*$/);
+  await expect(line()).toHaveText(/\$ echo\s*$/, { timeout: 4000 });
+  await expect(page.locator(".typeahead > *")).toHaveCount(0);
+
+  // 한글 조합: 확정한 글자(가)는 미리 보여 주고, 조합 중인 글자(나)는 그 뒤에 보인다.
+  const shift = await page.locator(".xterm-helper-textarea").last().evaluate(async (el) => {
+    const ta = el as HTMLTextAreaElement;
+    const tick = () => new Promise((r) => setTimeout(r, 30));
+    const compose = async (steps: string[]) => {
+      const before = ta.value;
+      ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Process", keyCode: 229, bubbles: true, cancelable: true }));
+      ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+      for (const step of steps) {
+        ta.value = before + step;
+        ta.dispatchEvent(new CompositionEvent("compositionupdate", { data: step }));
+        ta.dispatchEvent(new InputEvent("input", { data: step, inputType: "insertCompositionText", isComposing: true }));
+        await tick();
+      }
+    };
+    ta.focus();
+    await compose(["ㄱ", "가"]);
+    ta.dispatchEvent(new CompositionEvent("compositionend", { data: "가" }));
+    await tick();
+    await compose(["ㄴ", "나"]);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const view = document.querySelectorAll<HTMLElement>(".composition-view");
+    return view[view.length - 1].style.transform;
+  });
+  await expect.poll(shown).toBe("가");
+  expect(shift).toMatch(/^translateX\([1-9][\d.]*px\)$/);
+  await expect(line()).toHaveText(/\$ echo 가\s*$/, { timeout: 4000 });
+  await page.locator(".xterm-helper-textarea").last().evaluate((el) => el.dispatchEvent(new CompositionEvent("compositionend", { data: "나" })));
+  await expect(line()).toHaveText(/\$ echo 가나\s*$/, { timeout: 4000 });
+
+  // 비밀번호처럼 서버가 글자를 돌려주지 않으면 보여 주지 않는다.
+  await page.keyboard.press("Enter");
+  await expect(terminal(page).locator("div").filter({ hasText: /^\$\s*$/ })).toHaveCount(1, { timeout: 4000 });
+  await page.keyboard.type("pw");
+  await page.keyboard.press("Enter");
+  await expect(terminal(page)).toContainText("Password:", { timeout: 4000 });
+  await page.keyboard.type("secret");
+  for (let i = 0; i < 6; i++) {
+    expect(await shown()).toBe("");
+    await page.waitForTimeout(150);
+  }
+  await expect(terminal(page)).not.toContainText("secret");
+  await expect(page.locator(".typeahead > *")).toHaveCount(0);
+});
+
 test("한글 조합 중 Shift+Enter는 마지막 글자를 보낸 뒤에 줄을 바꾼다", async ({ page }) => {
   await createVault(page);
   await openLocal(page);

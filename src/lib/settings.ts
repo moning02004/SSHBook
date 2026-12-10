@@ -25,6 +25,8 @@ export interface Settings {
   rightClickPaste: boolean;
   /** 연결된 창을 닫을 때 묻기 */
   confirmClose: boolean;
+  /** SSH에서 서버가 글자를 돌려주기 전에 친 글자를 먼저 흐리게 보여 준다 */
+  inputPreview: boolean;
   /** 아무 입력이 없으면 보관함을 잠그는 시간(분). 0이면 잠그지 않는다 */
   autoLockMinutes: number;
 }
@@ -63,6 +65,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultShell: "",
   rightClickPaste: false,
   confirmClose: true,
+  inputPreview: true,
   autoLockMinutes: 15,
 };
 
@@ -96,6 +99,7 @@ export function normalize(raw: unknown): Settings {
     defaultShell: typeof r.defaultShell === "string" ? r.defaultShell.slice(0, 300) : d.defaultShell,
     rightClickPaste: bool(r.rightClickPaste, d.rightClickPaste),
     confirmClose: bool(r.confirmClose, d.confirmClose),
+    inputPreview: bool(r.inputPreview, d.inputPreview),
     autoLockMinutes: AUTO_LOCK_CHOICES.includes(num(r.autoLockMinutes, -1)) ? num(r.autoLockMinutes, 0) : d.autoLockMinutes,
   };
 }

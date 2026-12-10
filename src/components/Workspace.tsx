@@ -313,7 +313,7 @@ function GroupView(props: Props & { group: Group; multi: boolean }) {
 
       <div className="group-body" data-group-body={g.id} onContextMenu={openMenu}>
         <div className="pane-term">
-          {info && <TerminalView key={id} paneId={id} sessionId={info.sessionId} active={activeGroup && props.searchPane !== id} />}
+          {info && <TerminalView key={id} paneId={id} sessionId={info.sessionId} ssh={!!info.ssh} active={activeGroup && props.searchPane !== id} />}
           {props.searchPane === id && <SearchBar paneId={id} onClose={props.onCloseSearch} />}
         </div>
         {info?.ssh && props.sftpPanes.has(id) && <SftpPanel paneId={id} onClose={() => props.onToggleSftp(id)} />}

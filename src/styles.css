@@ -208,6 +208,12 @@ body.resizing .term-slot { pointer-events: none; }
 /* 한글 조합 중인 글자. xterm 기본(검은 바탕·흰 글자)은 밝은 테마에서 글자마다 검은 상자가 번쩍였다.
    터미널 색 그대로 두고 밑줄로 조합 중임을 보인다(입력기의 보통 표시). */
 .xterm .composition-view { background: var(--term-bg); color: var(--term-fg); text-decoration: underline; text-underline-offset: 2px; }
+/* 입력 미리보기: 서버가 돌려주기 전에 친 글자를 먼저 흐리게 보여 준다. 조합 중인 글자(xterm-helpers, z-index 5)보다 아래 */
+.xterm .typeahead { position: absolute; inset: 0; pointer-events: none; z-index: 4; overflow: hidden; }
+.xterm .typeahead > span { position: absolute; white-space: pre; overflow: hidden; box-sizing: border-box; }
+.xterm .typeahead-cursor.block { background: var(--cursor); }
+.xterm .typeahead-cursor.bar { border-left: 2px solid var(--cursor); }
+.xterm .typeahead-cursor.underline { border-bottom: 2px solid var(--cursor); }
 /* 알림(내보내기 결과 등): 하단 상태줄 대신 잠깐 떴다 사라진다. */
 .toast { position: fixed; z-index: 45; right: 16px; bottom: 16px; max-width: min(480px, calc(100vw - 32px)); padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: var(--pop); font-size: 12px; line-height: 1.5; word-break: break-all; }
 

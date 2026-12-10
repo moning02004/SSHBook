@@ -345,6 +345,14 @@ export function SettingsDialog({ theme, onTheme, onOpenLogs, onNotice, passwordl
                     <span className="hint">{tx("닫기 확인에서 '다시 묻지 않음'을 골랐다면 여기서 다시 켭니다.")}</span>
                   </span>
                 </label>
+                <label className="check">
+                  <input type="checkbox" checked={s.inputPreview} onChange={(e) => updateSettings({ inputPreview: e.target.checked })} />
+                  <span>
+                    {tx("SSH 입력 미리보기")}
+                    <br />
+                    <span className="hint">{tx("서버 응답이 늦어도 친 글자를 커서 자리에 바로 흐리게 보여 주고, 서버가 그 글자를 그리면 보통 글자로 바뀝니다. 비밀번호처럼 서버가 글자를 보여 주지 않는 곳에서는 보이지 않습니다.")}</span>
+                  </span>
+                </label>
                 <label className="field">
                   <span>{tx("스크롤 기록")}</span>
                   <Dropdown

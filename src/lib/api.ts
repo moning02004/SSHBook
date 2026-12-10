@@ -409,6 +409,10 @@ function createMockBackend(): Backend {
   const dataSubs = new Set<(e: TermData) => void>();
   const exitSubs = new Set<(e: TermExit) => void>();
   const lines = new Map<string, string>();
+  /** 비밀번호를 묻는 중이라 친 글자를 돌려주지 않는 터미널 */
+  const noEcho = new Set<string>();
+  /** 늦게 답할 때 마지막으로 보낼 시각(순서를 지키려고) */
+  const echoAt = new Map<string, number>();
   const toB64 = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
   const emit = (id: string, text: string) => dataSubs.forEach((cb) => cb({ id, data: toB64(text) }));
   let seq = 0;
@@ -678,30 +682,53 @@ function createMockBackend(): Backend {
       return id;
     },
     async termWrite(id, data) {
+      // 미리보기: window.__echoDelay(ms)를 주면 느린 서버처럼 늦게 답한다(입력 미리보기 확인용). 순서는 지킨다.
+      const delay = (window as unknown as { __echoDelay?: number }).__echoDelay ?? 0;
+      const out = (text: string) => {
+        if (!delay) return emit(id, text);
+        const at = Math.max(Date.now() + delay, (echoAt.get(id) ?? 0) + 1);
+        echoAt.set(id, at);
+        setTimeout(() => emit(id, text), at - Date.now());
+      };
       // 미리보기: exit를 치면 연결이 끊긴 것처럼 보여 준다(⌘R·Ctrl+R 재연결 확인용).
       if (data === "\r") {
         const line = (lines.get(id) ?? "").trim();
         lines.delete(id);
+        // 미리보기: 비밀번호 입력은 친 글자를 돌려주지 않는다.
+        if (noEcho.delete(id)) return out("\r\n$ ");
+        if (line === "pw") {
+          noEcho.add(id);
+          return out("\r\nPassword: ");
+        }
         if (line === "exit") {
-          emit(id, "\r\nlogout\r\n");
-          return void setTimeout(() => exitSubs.forEach((cb) => cb({ id, code: 0 })), 30);
+          out("\r\nlogout\r\n");
+          return void setTimeout(() => exitSubs.forEach((cb) => cb({ id, code: 0 })), 30 + delay);
         }
         // 미리보기: 터미널 안 프로그램이 클립보드에 복사하는 것(OSC 52)을 흉내 낸다.
         // 미리보기: 링크가 든 출력
-        if (line === "link") return emit(id, "\r\nhttps://example.com/docs?a=1&b=2\r\n$ ");
+        if (line === "link") return out("\r\nhttps://example.com/docs?a=1&b=2\r\n$ ");
         // 미리보기: Claude Code처럼 마우스 추적을 켜고, 글자 뒤에 링크를 숨긴(OSC 8) 출력
         if (line === "osc8")
-          return emit(id, "\x1b[?1000h\x1b[?1006h\r\n\x1b]8;;https://claude.ai/login?code=abc\x07Sign in here\x1b]8;;\x07  https://example.com/plain\r\n$ ");
-        if (line === "osc52") return emit(id, `\x1b]52;c;${btoa("copied by app")}\x07\r\n$ `);
-        return emit(id, "\r\n$ ");
+          return out("\x1b[?1000h\x1b[?1006h\r\n\x1b]8;;https://claude.ai/login?code=abc\x07Sign in here\x1b]8;;\x07  https://example.com/plain\r\n$ ");
+        if (line === "osc52") return out(`\x1b]52;c;${btoa("copied by app")}\x07\r\n$ `);
+        return out("\r\n$ ");
       }
       // 미리보기: Shift+Enter(ESC+Enter)는 명령을 실행하지 않고 다음 줄로 넘긴다.
       if (data === "\x1b\r") {
         lines.set(id, (lines.get(id) ?? "") + "\n");
-        return emit(id, "\r\n> ");
+        return out("\r\n> ");
+      }
+      if (noEcho.has(id)) return void lines.set(id, (lines.get(id) ?? "") + data);
+      // 미리보기: 지우기는 셸처럼 왼쪽 글자를 지운다(한글은 두 칸).
+      if (data === "\x7f") {
+        const chars = [...(lines.get(id) ?? "")];
+        const last = chars.pop();
+        if (last === undefined) return;
+        lines.set(id, chars.join(""));
+        return out(/[\u1100-\u115f\u3131-\u318e\uac00-\ud7a3]/.test(last) ? "\b\b  \b\b" : "\b \b");
       }
       lines.set(id, (lines.get(id) ?? "") + data);
-      emit(id, data);
+      out(data);
     },
     async termResize() {},
     async termClose() {},
