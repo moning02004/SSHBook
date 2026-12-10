@@ -1,6 +1,6 @@
 [package]
 name = "sshbook"
-version = "1.0.11"
+version = "1.0.12"
 description = "SSHBook — SSH / 로컬 터미널"
 edition = "2021"
 
