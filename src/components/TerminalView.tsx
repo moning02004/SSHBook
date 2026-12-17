@@ -36,7 +36,8 @@ export function TerminalView({ paneId, sessionId, active, ssh }: Props) {
   }, [paneId, sessionId, ssh]);
 
   useEffect(() => {
-    if (active) getPane(paneId, sessionId).term.focus();
+    // 탭 그룹 이름을 쓰는 중이면 입력을 빼앗지 않는다. 탭을 새 그룹으로 옮기면 이 칸에 보이는 탭이 바뀌면서 여기로 온다.
+    if (active && !document.activeElement?.closest(".tgroup-rename")) getPane(paneId, sessionId).term.focus();
   }, [active, paneId, sessionId]);
 
   return <div ref={slot} className="term-slot" data-pane-id={paneId} />;

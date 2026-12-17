@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 
 export type MenuItem =
   | { label: string; shortcut?: string; icon?: ReactNode; onSelect: () => void; disabled?: boolean; danger?: boolean }
+  /** 항목 대신 넣는 내용(색 고르기 등). 고르면 메뉴를 닫는 일은 그 내용이 맡는다. */
+  | { custom: ReactNode }
   | "separator";
 
 interface Props {
@@ -56,7 +58,7 @@ export function ContextMenu({ x, y, items, header, onClose }: Props) {
     };
   }, [onClose]);
 
-  const hasIcons = items.some((it) => it !== "separator" && it.icon);
+  const hasIcons = items.some((it) => it !== "separator" && "label" in it && !!it.icon);
 
   return (
     <div ref={ref} className="menu" role="menu" tabIndex={-1} style={pos} onContextMenu={(e) => e.preventDefault()}>
@@ -69,6 +71,10 @@ export function ContextMenu({ x, y, items, header, onClose }: Props) {
       {items.map((item, i) =>
         item === "separator" ? (
           <hr key={i} />
+        ) : "custom" in item ? (
+          <div key={i} className="menu-custom">
+            {item.custom}
+          </div>
         ) : (
           <button
             key={i}

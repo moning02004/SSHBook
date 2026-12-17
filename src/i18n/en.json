@@ -724,5 +724,21 @@
  "파일 가져오기": "Import file",
  "호스트 가져오기": "Import hosts",
  "SSH 입력 미리보기": "SSH typing preview",
- "서버 응답이 늦어도 친 글자를 커서 자리에 바로 흐리게 보여 주고, 서버가 그 글자를 그리면 보통 글자로 바뀝니다. 비밀번호처럼 서버가 글자를 보여 주지 않는 곳에서는 보이지 않습니다.": "Shows what you type at the cursor right away, dimmed, even when the server is slow, and switches to normal text once the server draws it. Nothing is shown where the server hides input, such as password prompts."
+ "서버 응답이 늦어도 친 글자를 커서 자리에 바로 흐리게 보여 주고, 서버가 그 글자를 그리면 보통 글자로 바뀝니다. 비밀번호처럼 서버가 글자를 보여 주지 않는 곳에서는 보이지 않습니다.": "Shows what you type at the cursor right away, dimmed, even when the server is slow, and switches to normal text once the server draws it. Nothing is shown where the server hides input, such as password prompts.",
+ "탭 그룹": "Tab group",
+ "탭 그룹 {0}": "Tab group {0}",
+ "새 탭 그룹": "New tab group",
+ "새 탭 그룹 · 탭을 여기에 끌어다 놓으면 그 탭으로 만듭니다": "New tab group · Drop a tab here to start one with it",
+ "{0} · 탭 {1}개": "{0} · {1} tabs",
+ "{0} · 더블클릭해 이름 바꾸기 · 오른쪽 클릭으로 색과 닫기": "{0} · Double-click to rename · Right-click for color and close",
+ "탭 그룹 이름": "Tab group name",
+ "탭 그룹 색": "Tab group color",
+ "탭 {0}개": "{0} tabs",
+ "탭 그룹 닫기": "Close tab group",
+ "탭 그룹 닫기 · 탭 {0}개도 닫습니다": "Close tab group and its {0} tabs",
+ "'{0}' 탭 그룹으로 옮기기": "Move to tab group '{0}'",
+ "새 탭 그룹으로 옮기기": "Move to a new tab group",
+ "이 탭 그룹의 탭 모두 닫기": "Close all tabs in this tab group",
+ "'{0}' 탭 그룹에 탭이 없습니다.": "Tab group '{0}' has no tabs.",
+ "다른 탭 그룹의 탭을 위쪽 막대의 이 그룹 이름에 끌어다 놓으면 여기로 옮겨집니다.": "Drag a tab from another tab group onto this group's name in the top bar to move it here."
 }

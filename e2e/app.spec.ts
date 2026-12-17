@@ -1451,3 +1451,166 @@ test("스크립트 실행: sudo 다른 사용자는 이름을 확인하고, 운�
   expect(runs.length).toBe(0);
   await expect(terminal(page)).toContainText("처음 연결하는 서버");
 });
+
+// ---- 탭 그룹(위쪽 막대) ----
+
+const tabsOf = (page: Page) => page.locator(".gtab:not(.stack-chip)");
+const groupChip = (page: Page, name: string) => page.locator(".tgroup", { hasText: name });
+/** 위쪽 막대의 탭 그룹 단추. n을 주면 탭 수까지 맞아야 한다. */
+const groupTab = (page: Page, name: string, n?: number) =>
+  n === undefined ? page.getByRole("tab", { name: new RegExp(`^${name} · 탭 \\d+개$`) }) : page.getByRole("tab", { name: `${name} · 탭 ${n}개`, exact: true });
+
+/** 새 탭 그룹을 만들고 이름을 정한다(만들면 바로 그 그룹을 보여 준다). */
+async function addTabGroup(page: Page, name: string) {
+  await page.getByRole("button", { name: "새 탭 그룹" }).click();
+  const field = page.getByRole("textbox", { name: "탭 그룹 이름" });
+  await expect(field).toBeFocused();
+  await field.fill(name);
+  await field.press("Enter");
+  await expect(groupTab(page, name)).toHaveAttribute("aria-selected", "true");
+}
+
+/** from을 끌어 to 위(가운데, 또는 왼쪽 끝)에 놓는다. */
+async function dragOnto(page: Page, from: Locator, to: Locator, where: "center" | "left" = "center") {
+  const a = (await from.boundingBox())!;
+  const b = (await to.boundingBox())!;
+  await page.mouse.move(a.x + 20, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(a.x + 28, a.y + a.height / 2 + 6, { steps: 3 });
+  await page.mouse.move(where === "left" ? b.x + 4 : b.x + b.width / 2, b.y + b.height / 2, { steps: 8 });
+  await page.mouse.up();
+}
+
+test("탭 그룹: 위쪽 막대에서 만들어 이름을 정하면 그룹마다 자기 탭만 보이고, 다른 그룹의 탭은 연결된 채로 남는다", async ({ page }) => {
+  await createVault(page);
+  await openLocal(page);
+  await page.keyboard.type("echo first-group");
+  await expect(terminal(page)).toContainText("first-group");
+  // 그룹이 하나뿐이면 그룹 이름은 없고 '탭 그룹' 단추만 있다.
+  await expect(page.locator(".tgroup")).toHaveCount(0);
+
+  await addTabGroup(page, "운영");
+  await expect(page.locator(".tgroup")).toHaveCount(2);
+  await expect(tabsOf(page)).toHaveCount(0);
+  await expect(page.getByText("'운영' 탭 그룹에 탭이 없습니다.")).toBeVisible();
+
+  // 새 탭은 보고 있는 그룹에 열린다.
+  await page.getByTitle(/^dev-box 연결/).click();
+  await expect(tabsOf(page)).toHaveCount(1);
+  await expect(tabsOf(page).first()).toContainText("dev-box");
+  await expect(groupTab(page, "운영", 1)).toBeVisible();
+
+  // 다른 그룹으로 가면 그 그룹의 탭만 보이고, 그 탭은 연결된 채 지난 화면 그대로다.
+  await groupTab(page, "탭 그룹 1").click();
+  await expect(tabsOf(page)).toHaveCount(1);
+  await expect(tabsOf(page).first()).toContainText("localhost");
+  await expect(tabsOf(page).first()).not.toHaveClass(/closed/);
+  await expect(terminal(page)).toContainText("first-group");
+
+  // 사이드바에서 다른 그룹에 열린 세션을 누르면 새로 열지 않고 그 그룹으로 간다.
+  await page.getByTitle(/^dev-box 연결/).click();
+  await expect(groupTab(page, "운영")).toHaveAttribute("aria-selected", "true");
+  await expect(tabsOf(page)).toHaveCount(1);
+  // 휠 클릭은 보고 있는 그룹에 새 탭을 연다.
+  await page.getByTitle(/^localhost 연결/).click({ button: "middle" });
+  await expect(groupTab(page, "운영", 2)).toBeVisible();
+  await expect(groupTab(page, "탭 그룹 1", 1)).toBeVisible();
+
+  // 연결된 탭이 있는 그룹을 닫으면 묻고, 그 그룹의 탭을 닫은 뒤 옆 그룹을 보여 준다.
+  await groupChip(page, "운영").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "탭 그룹 닫기 · 탭 2개도 닫습니다" }).click();
+  await page.locator("[role=alertdialog] .danger-fill").click();
+  await expect(page.locator(".tgroup")).toHaveCount(0);
+  await expect(tabsOf(page)).toHaveCount(1);
+  await expect(terminal(page)).toContainText("first-group");
+});
+
+test("탭 그룹: 탭을 위쪽 막대의 그룹 이름이나 + 에 끌어다 놓거나 탭 메뉴로 다른 그룹에 옮긴다", async ({ page }) => {
+  await createVault(page);
+  await openLocal(page);
+  await page.getByTitle(/^dev-box 연결/).click();
+  await page.getByTitle(/^prod-web-01 연결/).click();
+  await expect(tabsOf(page)).toHaveCount(3);
+
+  // + 에 놓으면 그 탭으로 새 그룹을 만들고 이름을 정하게 한다. 보던 그룹은 그대로다.
+  await dragOnto(page, tabsOf(page).filter({ hasText: "prod-web-01" }), page.getByRole("button", { name: "새 탭 그룹" }));
+  const field = page.getByRole("textbox", { name: "탭 그룹 이름" });
+  await expect(field).toBeFocused();
+  await field.fill("운영");
+  await field.press("Enter");
+  await expect(groupTab(page, "탭 그룹 1", 2)).toHaveAttribute("aria-selected", "true");
+  await expect(groupTab(page, "운영", 1)).toBeVisible();
+  await expect(tabsOf(page)).toHaveCount(2);
+
+  // 탭 메뉴로 옮긴다.
+  await tabsOf(page).filter({ hasText: "dev-box" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "'운영' 탭 그룹으로 옮기기" }).click();
+  await expect(groupTab(page, "운영", 2)).toBeVisible();
+  await expect(tabsOf(page)).toHaveCount(1);
+
+  // 그룹 이름 위에 놓는다. 보던 그룹이 비면 옮긴 탭을 따라 그 그룹을 보여 준다.
+  await dragOnto(page, tabsOf(page).first(), groupChip(page, "운영"));
+  await expect(groupTab(page, "운영", 3)).toHaveAttribute("aria-selected", "true");
+  await expect(tabsOf(page)).toHaveCount(3);
+  await expect(page.locator(".gtab.selected")).toContainText("localhost");
+  await expect(terminal(page)).toContainText("localhost $");
+  await expect(groupTab(page, "탭 그룹 1", 0)).toBeVisible();
+
+  // 탭 메뉴로 새 그룹을 만든다. 보이는 탭이 바뀌어도 이름 칸은 그대로 입력을 받는다.
+  await tabsOf(page).filter({ hasText: "dev-box" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "새 탭 그룹으로 옮기기" }).click();
+  await expect(field).toBeFocused();
+  await page.keyboard.type("작업");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".tgroup .t")).toHaveText(["탭 그룹 1", "운영", "작업"]);
+  await expect(groupTab(page, "작업", 1)).toBeVisible();
+  await expect(groupTab(page, "운영", 2)).toHaveAttribute("aria-selected", "true");
+});
+
+test("탭 그룹: 색과 이름을 바꾸고 끌어서 순서를 바꾸며, 잠갔다 열어도 남는다", async ({ page }) => {
+  await createVault(page);
+  await openLocal(page);
+  await addTabGroup(page, "운영");
+  await page.getByTitle(/^dev-box 연결/).click();
+  await expect(tabsOf(page)).toHaveCount(1);
+
+  // 색: 오른쪽 클릭 메뉴에서 고른다.
+  await groupChip(page, "운영").click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu.locator(".menu-title")).toHaveText("운영");
+  await menu.getByRole("radio", { name: "빨강 (운영)" }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(groupChip(page, "운영")).toHaveClass(/env-red/);
+
+  // 이름: 더블클릭해서 고친다(누른 그룹을 보게 된다).
+  await groupChip(page, "탭 그룹 1").dblclick();
+  const field = page.getByRole("textbox", { name: "탭 그룹 이름" });
+  await field.fill("작업");
+  await field.press("Enter");
+  await expect(groupTab(page, "작업", 1)).toHaveAttribute("aria-selected", "true");
+  // Enter로 마치면 보던 터미널로 입력이 돌아간다.
+  await expect(page.locator(".xterm-helper-textarea:focus")).toHaveCount(1);
+
+  // 순서: 운영을 작업 앞으로 끈다. 끌어서 놓은 것은 그룹을 누른 것으로 치지 않는다.
+  const names = () => page.locator(".tgroup .t").allTextContents();
+  await expect.poll(names).toEqual(["작업", "운영"]);
+  await dragOnto(page, groupChip(page, "운영"), groupChip(page, "작업"), "left");
+  await expect.poll(names).toEqual(["운영", "작업"]);
+  await expect(groupTab(page, "작업")).toHaveAttribute("aria-selected", "true");
+
+  // 잠갔다 열면 이름·색·순서·보던 그룹과 탭이 남는다(연결은 끊긴 채로).
+  await page.waitForTimeout(600);
+  await lockAndUnlock(page);
+  await expect.poll(names).toEqual(["운영", "작업"]);
+  await expect(groupChip(page, "운영")).toHaveClass(/env-red/);
+  await expect(groupTab(page, "작업", 1)).toHaveAttribute("aria-selected", "true");
+  await expect(groupTab(page, "운영", 1)).toBeVisible();
+  await expect(terminal(page)).toContainText("연결되지 않음");
+
+  // 끊긴 탭뿐인 그룹은 묻지 않고 닫는다. 그룹이 하나 남으면 그룹 이름은 숨는다.
+  await groupChip(page, "운영").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "탭 그룹 닫기 · 탭 1개도 닫습니다" }).click();
+  await expect(page.locator(".tgroup")).toHaveCount(0);
+  await expect(tabsOf(page)).toHaveCount(1);
+  await expect(tabsOf(page).first()).toContainText("localhost");
+});

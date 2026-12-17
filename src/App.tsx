@@ -14,6 +14,7 @@ import { UpdateNotice } from "./components/UpdateNotice";
 import { checkForUpdate } from "./lib/updater";
 import { Sidebar } from "./components/Sidebar";
 import { Splash } from "./components/Splash";
+import { TabGroupBar } from "./components/TabGroupBar";
 import { VaultScreen } from "./components/VaultScreen";
 import { tabTitle, Workspace, type PaneInfo } from "./components/Workspace";
 import { api, errorText, inTauri, type ScriptRun, type SecretInput, type VaultStatus } from "./lib/api";
@@ -22,8 +23,9 @@ import { bumpFontSize, DEFAULT_SETTINGS, exportAppSettings, importAppSettings, u
 import { FILE_DROP_EVENT, pickExportPath } from "./lib/dialogs";
 import { sideAt, type DropSide, type SplitDir } from "./lib/layout";
 import * as desks from "./lib/groups";
-import { emptyDesk, type Desk, type TabDrop } from "./lib/groups";
-import { clusterTabs, describeSession, sessionKey, type Group, type Session, type SidebarLayout, type Snippet } from "./lib/sessions";
+import { type Desk, type TabDrop } from "./lib/groups";
+import { clusterTabs, COLOR_LABEL, describeSession, SESSION_COLORS, sessionKey, type Group, type Session, type SessionColor, type SidebarLayout, type Snippet } from "./lib/sessions";
+import * as tg from "./lib/tabGroups";
 import * as terms from "./lib/terminals";
 import { applyTheme, loadTheme, type ThemeName } from "./lib/theme";
 import { tx } from "./lib/i18n";
@@ -90,8 +92,8 @@ function reconnectShortcutOf(e: KeyboardEvent, activeLive: boolean): string | nu
 }
 const K = isMac ? "⌘⇧" : "Ctrl+Shift+";
 
-/** 끌고 있는 탭과 놓을 자리 */
-type DropTarget = (TabDrop & { center?: boolean }) | null;
+/** 끌고 있는 탭과 놓을 자리. tgroup: 위쪽 막대의 다른 탭 그룹, tgroup-new: 새 탭 그룹(+) */
+type DropTarget = (TabDrop & { center?: boolean }) | { kind: "tgroup"; groupId: string } | { kind: "tgroup-new" } | null;
 interface DragState {
   paneId: string;
   label: string;
@@ -104,6 +106,8 @@ interface DragState {
 const SIDE_LABEL: Record<DropSide, string> = { left: tx("왼쪽에 분할"), right: tx("오른쪽에 분할"), top: tx("위에 분할"), bottom: tx("아래에 분할") };
 /** 이만큼 움직여야 끌기로 본다(그 전에는 그냥 클릭) */
 const DRAG_START_PX = 5;
+/** 탭 그룹의 기본 이름 */
+const tabGroupName = (n: number) => tx("탭 그룹 {0}", n);
 
 export function App() {
   const [theme, setTheme] = useState<ThemeName>(loadTheme);
@@ -113,13 +117,25 @@ export function App() {
   const [groupInfos, setGroupInfos] = useState<Group[]>([]);
   // 사이드바를 끌어서 정한 순서로 보여 주는지(아니면 가나다순)
   const [sidebarManual, setSidebarManual] = useState(false);
-  // 분할된 칸들과 칸마다의 탭(파이참 에디터 분할처럼)
-  const [desk, setDesk] = useState<Desk>(emptyDesk);
+  // 탭 그룹(위쪽 막대)마다 분할된 칸들과 칸마다의 탭(파이참 에디터 분할처럼). 화면에는 보고 있는 그룹만 보인다.
+  const [board, setBoard] = useState<tg.Board>(() => tg.newBoard(newId(), tabGroupName(1)));
+  const desk = tg.currentGroup(board).desk;
+  /** 보고 있는 탭 그룹의 작업 공간을 바꾼다 */
+  const setDesk = useCallback(
+    (next: Desk | ((d: Desk) => Desk)) => setBoard((b) => tg.mapDesk(b, b.current, typeof next === "function" ? next : () => next)),
+    [],
+  );
+  const boardRef = useRef(board);
+  boardRef.current = board;
+  const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
+  /** 방금 탭을 받은 탭 그룹(위쪽 막대에서 잠깐 반짝인다) */
+  const [flashGroup, setFlashGroup] = useState<string | null>(null);
   const [panes, setPanes] = useState<Record<string, PaneInfo>>({});
   /** tab: 탭을 오른쪽 클릭, pane: 터미널을 오른쪽 클릭 */
   const [menu, setMenu] = useState<
   | { x: number; y: number; paneId: string; kind: "tab" | "pane" }
   | { x: number; y: number; session: Session; kind: "session" }
+  | { x: number; y: number; groupId: string; kind: "tgroup" }
   | null
 >(null);
   const [drag, setDrag] = useState<DragState | null>(null);
@@ -261,12 +277,18 @@ export function App() {
     }
   };
 
-  /** 사이드바에서 세션을 눌렀을 때: 이미 열린 탭이 있으면 그 탭으로 가고(끊긴 탭보다 끊기지 않은 탭), 없으면 새로 연다. */
+  /**
+   * 사이드바에서 세션을 눌렀을 때: 이미 열린 탭이 있으면 그 탭으로 가고(끊긴 탭보다 끊기지 않은 탭), 없으면 새로 연다.
+   * 보고 있는 탭 그룹에는 없고 다른 탭 그룹에 열려 있으면 그 그룹으로 간다.
+   */
   const showSession = (sessionId: string) => {
-    const open = desks.allTabs(desk).filter((t) => panes[t]?.sessionId === sessionId);
-    if (open.length === 0) return openTab(sessionId);
+    const openIn = (g: tg.TabGroup) => tg.tabsIn(g).filter((t) => panes[t]?.sessionId === sessionId);
+    const here = tg.currentGroup(board);
+    const home = openIn(here).length ? here : board.list.find((g) => openIn(g).length);
+    if (!home) return openTab(sessionId);
+    const open = openIn(home);
     const target = activeId && open.includes(activeId) ? activeId : terms.pickPane(open);
-    setDesk((d) => desks.activate(d, target));
+    setBoard((b) => tg.mapDesk(tg.showGroup(b, home.id), home.id, (d) => desks.activate(d, target)));
     requestAnimationFrame(() => terms.focusPane(target));
   };
 
@@ -325,12 +347,65 @@ export function App() {
     setPanes((p) => Object.fromEntries(Object.entries(p).filter(([id]) => !gone.has(id))));
     setSftpPanes((s) => new Set([...s].filter((id) => !gone.has(id))));
     setSearchPane((s) => (s && gone.has(s) ? null : s));
-    setDesk((d) => desks.closeTabs(d, ids));
+    setBoard((b) => tg.closeTabsEverywhere(b, ids));
   };
 
   /** 여러 탭을 한꺼번에 닫는다(연결된 것이 있으면 한 번만 묻는다). */
   const closeTabs = (ids: string[]) => ids.length && requestClose(ids, () => reallyCloseTabs(ids));
   const closeTab = (paneId: string) => closeTabs([paneId]);
+
+  // ---- 탭 그룹(위쪽 막대) ----
+
+  const showTabGroup = (id: string) => setBoard((b) => tg.showGroup(b, id));
+
+  /** 새 탭 그룹을 만들어 보여 주고, 이름부터 정하게 한다 */
+  const addTabGroup = () => {
+    const id = newId();
+    setBoard((b) => tg.addGroup(b, id, tg.nextName(b, tabGroupName), true));
+    setRenamingGroup(id);
+  };
+
+  /** refocus: Enter·Esc로 끝냈으면 보던 터미널로 입력을 돌려준다(다른 곳을 눌러 끝냈으면 그대로 둔다) */
+  const renameTabGroup = (id: string, name: string | null, refocus: boolean) => {
+    setRenamingGroup((r) => (r === id ? null : r));
+    if (name !== null) setBoard((b) => tg.renameGroup(b, id, name));
+    if (!refocus) return;
+    requestAnimationFrame(() => {
+      const p = desks.activePane(tg.currentGroup(boardRef.current).desk);
+      if (p) terms.focusPane(p);
+    });
+  };
+
+  useEffect(() => {
+    if (!flashGroup) return;
+    const t = setTimeout(() => setFlashGroup(null), 800);
+    return () => clearTimeout(t);
+  }, [flashGroup]);
+
+  /** 탭들을 다른 탭 그룹으로 옮긴다(연결은 그대로). 받은 그룹이 잠깐 반짝인다. */
+  const moveToTabGroup = (ids: string[], groupId: string, show?: string) => {
+    setBoard((b) => tg.moveTabsToGroup(b, ids, groupId, newId(), show));
+    setFlashGroup(groupId);
+  };
+
+  /** 탭들로 새 탭 그룹을 만든다. 보던 그룹은 그대로 두고 새 그룹의 이름을 정하게 한다. */
+  const moveToNewTabGroup = (ids: string[], show?: string) => {
+    const id = newId();
+    setBoard((b) => tg.moveTabsToGroup(tg.addGroup(b, id, tg.nextName(b, tabGroupName), false), ids, id, newId(), show));
+    setRenamingGroup(id);
+  };
+
+  /** 탭 그룹을 닫는다. 그 그룹의 탭도 닫는다(연결된 탭이 있으면 묻는다). */
+  const closeTabGroup = (id: string) => {
+    const g = board.list.find((x) => x.id === id);
+    if (!g || board.list.length < 2) return;
+    const ids = tg.tabsIn(g);
+    requestClose(ids, () => {
+      if (ids.length) reallyCloseTabs(ids);
+      setBoard((b) => tg.removeGroup(b, id));
+      setRenamingGroup((r) => (r === id ? null : r));
+    });
+  };
 
   const run = (action: string, paneId: string) => {
     switch (action) {
@@ -437,7 +512,7 @@ export function App() {
 
   /** 사이드바의 세션을 오른쪽 클릭했을 때 */
   const sessionMenuItems = (s: Session): MenuItem[] => {
-    const isOpen = desks.allTabs(desk).some((t) => panes[t]?.sessionId === s.id);
+    const isOpen = tg.allBoardTabs(board).some((t) => panes[t]?.sessionId === s.id);
     const icon = { width: 15, height: 15 };
     return [
       isOpen
@@ -472,12 +547,47 @@ export function App() {
       { label: tx("아래 칸으로 옮기기"), disabled: full || alone, onSelect: () => moveToSplit(paneId, "bottom") },
       ...(groupCount > 1 ? ([{ label: tx("분할 해제 · 모든 탭을 한 칸으로"), onSelect: doUnsplit }] as MenuItem[]) : []),
       "separator",
+      ...board.list
+        .filter((o) => o.id !== board.current)
+        .map((o): MenuItem => ({ label: tx("'{0}' 탭 그룹으로 옮기기", o.name), onSelect: () => moveToTabGroup([paneId], o.id) })),
+      { label: tx("새 탭 그룹으로 옮기기"), onSelect: () => moveToNewTabGroup([paneId]) },
+      "separator",
       { label: tx("탭 닫기"), shortcut: isMac ? "⌘W" : undefined, onSelect: () => closeTab(paneId) },
       { label: tx("다른 탭 모두 닫기"), disabled: alone, onSelect: () => closeTabs(g.tabs.filter((t) => t !== paneId)) },
       { label: tx("왼쪽 탭 모두 닫기"), disabled: i === 0, onSelect: () => closeTabs(g.tabs.slice(0, i)) },
       { label: tx("오른쪽 탭 모두 닫기"), disabled: i === g.tabs.length - 1, onSelect: () => closeTabs(g.tabs.slice(i + 1)) },
       "separator",
-      { label: groupCount > 1 ? tx("이 칸의 탭 모두 닫기") : tx("모든 탭 닫기"), danger: true, onSelect: () => closeTabs(g.tabs) },
+      {
+        label: groupCount > 1 ? tx("이 칸의 탭 모두 닫기") : board.list.length > 1 ? tx("이 탭 그룹의 탭 모두 닫기") : tx("모든 탭 닫기"),
+        danger: true,
+        onSelect: () => closeTabs(g.tabs),
+      },
+    ];
+  };
+
+  /** 위쪽 막대의 탭 그룹을 오른쪽 클릭했을 때 */
+  const tabGroupMenuItems = (id: string): MenuItem[] => {
+    const g = board.list.find((x) => x.id === id);
+    if (!g) return [];
+    const n = tg.tabsIn(g).length;
+    const pick = (color: SessionColor | null) => {
+      setMenu(null);
+      setBoard((b) => tg.recolorGroup(b, id, color));
+    };
+    return [
+      { label: tx("이름 바꾸기"), shortcut: tx("더블클릭"), onSelect: () => setRenamingGroup(id) },
+      {
+        custom: (
+          <div className="menu-swatches swatches" role="radiogroup" aria-label={tx("탭 그룹 색")}>
+            <button role="radio" aria-checked={!g.color} className="swatch none" title={tx("색 없음")} aria-label={tx("색 없음")} onClick={() => pick(null)} />
+            {SESSION_COLORS.map((c) => (
+              <button key={c} role="radio" aria-checked={g.color === c} className={`swatch env-${c}`} title={COLOR_LABEL[c]} aria-label={COLOR_LABEL[c]} onClick={() => pick(c)} />
+            ))}
+          </div>
+        ),
+      },
+      "separator",
+      { label: n ? tx("탭 그룹 닫기 · 탭 {0}개도 닫습니다", n) : tx("탭 그룹 닫기"), danger: true, onSelect: () => closeTabGroup(id) },
     ];
   };
 
@@ -509,6 +619,10 @@ export function App() {
     const d = deskRef.current;
     const el = document.elementFromPoint(x, y);
     if (!el) return null;
+    // 위쪽 막대의 다른 탭 그룹에 놓으면 그 그룹으로, + 에 놓으면 새 그룹으로 옮긴다.
+    const chip = el.closest<HTMLElement>("[data-tgroup-id]");
+    if (chip) return chip.dataset.tgroupId === boardRef.current.current ? null : { kind: "tgroup", groupId: chip.dataset.tgroupId! };
+    if (el.closest("[data-tgroup-new]")) return { kind: "tgroup-new" };
     const bar = el.closest<HTMLElement>("[data-group-bar]");
     if (bar) {
       const groupId = bar.dataset.groupBar!;
@@ -566,7 +680,11 @@ export function App() {
       if (!active) return;
       setDrag(null);
       const target = last?.target;
-      if (target) setDesk((d) => (ids && ids.length > 1 ? desks.moveTabs(d, ids, target, newId()) : desks.moveTab(d, paneId, target, newId())));
+      if (!target) return;
+      const moving = ids && ids.length > 1 ? ids : [paneId];
+      if (target.kind === "tgroup") return moveToTabGroup(moving, target.groupId, paneId);
+      if (target.kind === "tgroup-new") return moveToNewTabGroup(moving, paneId);
+      setDesk((d) => (moving.length > 1 ? desks.moveTabs(d, moving, target, newId()) : desks.moveTab(d, paneId, target, newId())));
     };
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
@@ -651,6 +769,8 @@ export function App() {
     if (showSettings) return setShowSettings(false);
     if (menu) return setMenu(null);
     if (activeId) return closeTab(activeId);
+    // 보고 있는 탭 그룹이 비었으면 창 대신 그 그룹을 닫는다(다른 그룹의 탭은 그대로).
+    if (board.list.length > 1) return closeTabGroup(board.current);
     void getCurrentWindow().close();
   };
   useEffect(() => {
@@ -778,7 +898,8 @@ export function App() {
       await api.vaultLock();
     } finally {
       void terms.disposeAll();
-      setDesk(emptyDesk);
+      setBoard(tg.newBoard(newId(), tabGroupName(1)));
+      setRenamingGroup(null);
       setPanes({});
     }
     await refresh();
@@ -862,28 +983,27 @@ export function App() {
     hadTabs.current = false;
     try {
       const raw = localStorage.getItem(workspaceKey);
-      const saved = raw ? (JSON.parse(raw) as desks.SavedWorkspace) : null;
-      if (saved?.v !== 1 || desks.savedTabCount(saved) === 0) return;
-      const { desk: next, opened } = desks.restoreWorkspace(saved, (id) => sessions.some((s) => s.id === id), newId);
-      if (!next.root) return;
+      const restored = raw ? tg.restoreBoard(JSON.parse(raw), (id) => sessions.some((s) => s.id === id), newId, tabGroupName) : null;
+      if (!restored) return;
+      const { board: next, opened } = restored;
       opened.forEach(([id, tab]) => terms.openDisconnected(id, tab.sessionId));
       setPanes(Object.fromEntries(opened.map(([id, tab]) => [id, { ...infoFor(tab.sessionId), ...(tab.name ? { customTitle: tab.name } : {}) }])));
-      setDesk(next);
+      setBoard(next);
     } catch {
       // 저장된 배치가 깨졌으면 빈 화면으로 시작한다.
     }
   }, [status?.unlocked, workspaceKey]);
 
-  // 배치가 바뀌면 잠시 뒤 저장한다.
+  // 배치가 바뀌면 잠시 뒤 저장한다(탭 그룹마다의 배치와 그룹 이름·색).
   useEffect(() => {
     if (!status?.unlocked || !workspaceKey || skipSave.current) return;
-    if (desk.root) hadTabs.current = true;
-    if (!desk.root && !hadTabs.current) return;
+    const saved = tg.saveBoard(board, (id) => {
+      const p = panes[id];
+      return p ? { sessionId: p.sessionId, ...(p.customTitle ? { name: p.customTitle } : {}) } : null;
+    });
+    if (saved) hadTabs.current = true;
+    if (!saved && !hadTabs.current) return;
     const t = setTimeout(() => {
-      const saved = desks.saveWorkspace(desk, (id) => {
-        const p = panes[id];
-        return p ? { sessionId: p.sessionId, ...(p.customTitle ? { name: p.customTitle } : {}) } : null;
-      });
       try {
         if (saved) localStorage.setItem(workspaceKey, JSON.stringify(saved));
         else localStorage.removeItem(workspaceKey);
@@ -892,7 +1012,7 @@ export function App() {
       }
     }, 400);
     return () => clearTimeout(t);
-  }, [desk, panes, status?.unlocked, workspaceKey]);
+  }, [board, panes, status?.unlocked, workspaceKey]);
 
   // ---- 화면 ----
 
@@ -909,23 +1029,41 @@ export function App() {
     );
 
   const activeInfo = activeId ? panes[activeId] : null;
+  const manyGroups = board.list.length > 1;
+  const dragTarget = drag?.target ?? null;
+  const tabGroupNameOf = (id: string) => board.list.find((g) => g.id === id)?.name ?? "";
 
   return (
     <div className="app">
       <header className="topbar">
-        <button
-          className="icon-btn ghost"
-          aria-pressed={!sidebarHidden}
-          aria-label={sidebarHidden ? tx("사이드바 펼치기") : tx("사이드바 접기")}
-          title={`${sidebarHidden ? tx("사이드바 펼치기") : tx("사이드바 접기")} (${K}B)`}
-          onClick={toggleSidebar}
-        >
-          <IconSidebar />
-        </button>
-        <div className="brand">
-          <IconPrompt width={18} height={18} style={{ color: "var(--accent)" }} />
-          SSHBook
+        {/* 사이드바가 있으면 탭 그룹 줄이 칸의 탭 줄과 같은 곳에서 시작하도록 사이드바 폭을 맞춘다. */}
+        <div className={`topbar-lead${sidebarHidden ? "" : " beside"}`}>
+          <button
+            className="icon-btn ghost"
+            aria-pressed={!sidebarHidden}
+            aria-label={sidebarHidden ? tx("사이드바 펼치기") : tx("사이드바 접기")}
+            title={`${sidebarHidden ? tx("사이드바 펼치기") : tx("사이드바 접기")} (${K}B)`}
+            onClick={toggleSidebar}
+          >
+            <IconSidebar />
+          </button>
+          <div className="brand">
+            <IconPrompt width={18} height={18} style={{ color: "var(--accent)" }} />
+            SSHBook
+          </div>
         </div>
+        <TabGroupBar
+          board={board}
+          renaming={renamingGroup}
+          dropTarget={dragTarget?.kind === "tgroup" ? dragTarget.groupId : dragTarget?.kind === "tgroup-new" ? "new" : null}
+          flash={flashGroup}
+          onShow={showTabGroup}
+          onAdd={addTabGroup}
+          onRenameStart={setRenamingGroup}
+          onRename={renameTabGroup}
+          onMenu={(groupId, x, y) => setMenu({ groupId, x, y, kind: "tgroup" })}
+          onMove={(id, before) => setBoard((b) => tg.moveGroup(b, id, before))}
+        />
         <span style={{ flex: 1 }} />
         {inTauri && (
           <button
@@ -989,7 +1127,7 @@ export function App() {
               onTabDragStart={startTabDrag}
               tabKey={tabKey}
               dragging={drag?.paneId ?? null}
-              drop={drag?.target ?? null}
+              drop={dragTarget?.kind === "bar" || dragTarget?.kind === "edge" ? dragTarget : null}
               rightClickPaste={settings.rightClickPaste}
               onUnzoom={() => setDesk((d) => ({ ...d, zoomed: null }))}
               onResize={(path, ratio) => setDesk((d) => desks.resize(d, path, ratio))}
@@ -1010,8 +1148,10 @@ export function App() {
             />
           ) : (
             <div className="welcome">
+              {manyGroups && <p className="welcome-title">{tx("'{0}' 탭 그룹에 탭이 없습니다.", tg.currentGroup(board).name)}</p>}
               <p>{sidebarHidden ? tx("사이드바를 펼쳐 세션을 고르거나 로컬 셸을 여세요.") : tx("왼쪽에서 세션을 고르거나 로컬 셸을 여세요.")}</p>
               <p className="hint">{isMac ? "⌘D" : "Alt+D"}{" "}{tx("호스트 목록 · 연결이 끊긴 탭에서")}{" "}{isMac ? "⌘R" : "Ctrl+R"}{" "}{tx("다시 연결 · 탭을 끌어 칸 가장자리에 놓으면 분할")}</p>
+              {manyGroups && <p className="hint">{tx("다른 탭 그룹의 탭을 위쪽 막대의 이 그룹 이름에 끌어다 놓으면 여기로 옮겨집니다.")}</p>}
               <button className="btn" onClick={() => openTab(null)}>
                 <IconPrompt width={14} height={14} />{" "}{tx("로컬 셸 열기")}
               </button>
@@ -1046,13 +1186,21 @@ export function App() {
         <ContextMenu
           x={menu.x}
           y={menu.y}
-          header={menu.kind === "session" ? { title: menu.session.name, sub: describeSession(menu.session) } : undefined}
+          header={
+            menu.kind === "session"
+              ? { title: menu.session.name, sub: describeSession(menu.session) }
+              : menu.kind === "tgroup"
+                ? { title: tabGroupNameOf(menu.groupId), sub: tx("탭 {0}개", tg.tabsIn(board.list.find((g) => g.id === menu.groupId) ?? tg.currentGroup(board)).length) }
+                : undefined
+          }
           items={
             menu.kind === "session"
               ? sessionMenuItems(menu.session)
               : menu.kind === "tab"
                 ? tabMenuItems(menu.paneId)
-                : menuItems(menu.paneId)
+                : menu.kind === "tgroup"
+                  ? tabGroupMenuItems(menu.groupId)
+                  : menuItems(menu.paneId)
           }
           onClose={() => setMenu(null)}
         />
@@ -1061,7 +1209,8 @@ export function App() {
         <>
           {/* 잡은 탭이 그대로 커서에 붙어 따라온다 */}
           <div
-            className="drag-ghost"
+            // 위쪽 막대의 탭 그룹 위에서는 그 그룹 이름이 비쳐 보이게 흐리게 한다.
+            className={`drag-ghost${drag.target?.kind === "tgroup" || drag.target?.kind === "tgroup-new" ? " over-tgroup" : ""}`}
             style={{ left: drag.x - drag.grab.dx, top: drag.y - drag.grab.dy, minWidth: drag.grab.width }}
             aria-hidden
           >
@@ -1070,7 +1219,15 @@ export function App() {
           </div>
           {drag.target && (
             <div className="drag-where" style={{ left: drag.x - drag.grab.dx, top: drag.y - drag.grab.dy + 44 }} aria-hidden>
-              {drag.target.kind === "edge" ? SIDE_LABEL[drag.target.side] : drag.target.center ? tx("이 칸의 탭으로") : tx("여기로 옮기기")}
+              {drag.target.kind === "edge"
+                ? SIDE_LABEL[drag.target.side]
+                : drag.target.kind === "tgroup"
+                  ? tx("'{0}' 탭 그룹으로 옮기기", tabGroupNameOf(drag.target.groupId))
+                  : drag.target.kind === "tgroup-new"
+                    ? tx("새 탭 그룹으로 옮기기")
+                    : drag.target.center
+                      ? tx("이 칸의 탭으로")
+                      : tx("여기로 옮기기")}
             </div>
           )}
         </>

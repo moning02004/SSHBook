@@ -233,13 +233,17 @@ body.resizing .term-slot { pointer-events: none; }
 .menu-head { display: flex; flex-direction: column; gap: 1px; padding: 6px 10px 7px; margin-bottom: 4px; border-bottom: 1px solid var(--line-soft); }
 .menu-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-sub { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.menu button { width: 100%; height: 30px; display: flex; align-items: center; gap: 9px; padding: 0 10px 0 9px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-size: 13px; text-align: left; cursor: pointer; }
-.menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--sel); color: var(--accent-text); outline: none; }
-.menu button:disabled { color: var(--off); opacity: 1; }
-.menu button.danger:not(:disabled) { color: var(--danger); }
-.menu button.danger:hover:not(:disabled), .menu button.danger:focus-visible { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+/* 항목 버튼만. 메뉴 안에 넣은 다른 단추(색 고르기 등)는 제 모양을 쓴다. */
+.menu [role="menuitem"] { width: 100%; height: 30px; display: flex; align-items: center; gap: 9px; padding: 0 10px 0 9px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-size: 13px; text-align: left; cursor: pointer; }
+.menu [role="menuitem"]:hover:not(:disabled), .menu [role="menuitem"]:focus-visible { background: var(--sel); color: var(--accent-text); outline: none; }
+.menu [role="menuitem"]:disabled { color: var(--off); opacity: 1; }
+.menu [role="menuitem"].danger:not(:disabled) { color: var(--danger); }
+.menu [role="menuitem"].danger:hover:not(:disabled), .menu [role="menuitem"].danger:focus-visible { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
 .menu-icon { width: 15px; height: 15px; flex: none; display: grid; place-items: center; color: var(--muted); }
-.menu button:hover:not(:disabled) .menu-icon, .menu button:focus-visible .menu-icon, .menu button.danger .menu-icon { color: inherit; }
+.menu [role="menuitem"]:hover:not(:disabled) .menu-icon, .menu [role="menuitem"]:focus-visible .menu-icon, .menu [role="menuitem"].danger .menu-icon { color: inherit; }
+.menu-custom { padding: 4px 9px 6px; }
+.menu-swatches { gap: 7px; flex-wrap: nowrap; }
+.menu-swatches .swatch { width: 18px; height: 18px; }
 .menu .label { flex: 1; white-space: nowrap; }
 .menu .key { margin-left: 18px; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .menu hr { height: 1px; margin: 4px 4px; border: 0; background: var(--line-soft); }
@@ -667,3 +671,42 @@ body.sidebar-dragging, body.sidebar-dragging * { cursor: grabbing !important; us
 .run-user { width: 140px; height: 30px; }
 .script-confirm { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--soft); }
 .prod-ok span { color: var(--danger, #d33); font-weight: 500; }
+
+/* ---- 탭 그룹: 위쪽 막대에서 고른다(보고 있는 그룹의 탭만 아래에 보인다) ---- */
+.topbar-lead { flex: none; display: flex; align-items: center; gap: 10px; }
+/* 사이드바(260px) + 사이드바와 칸 사이(12px) - 위쪽 막대 사이(10px): 그룹 줄이 칸의 탭 줄과 같은 곳에서 시작한다 */
+.topbar-lead.beside { width: 262px; }
+.tgroups { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; }
+/* 그림자가 잘리지 않게 안쪽 여백을 두고, 그만큼 바깥으로 당긴다 */
+.tgroup-list { min-width: 0; display: flex; align-items: center; gap: 4px; margin: -5px -4px; padding: 5px 4px; overflow-x: auto; scrollbar-width: none; }
+.tgroup-list::-webkit-scrollbar { display: none; }
+.tgroup { position: relative; flex: none; max-width: 200px; height: 30px; display: flex; align-items: center; border: 1px solid transparent; border-radius: 9px; color: var(--muted); transition: background 0.12s, box-shadow 0.12s, border-color 0.12s; }
+.tgroup:hover { color: var(--text); background: color-mix(in srgb, var(--card) 70%, transparent); border-color: var(--line-soft); }
+.tgroup.selected { background: var(--card); border-color: var(--line); color: var(--text); box-shadow: var(--raise-2); }
+.tgroup-label { min-width: 0; height: 100%; display: flex; align-items: center; gap: 7px; padding: 0 9px 0 11px; border: 0; border-radius: inherit; background: transparent; color: inherit; font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.tgroup.selected .tgroup-label { font-weight: 600; }
+.tgroup-label .t { overflow: hidden; text-overflow: ellipsis; }
+.tgroup-label .n { flex: none; min-width: 18px; height: 17px; padding: 0 5px; border: 1px solid var(--line-soft); border-radius: 9px; background: var(--soft); color: var(--muted); font-size: 10.5px; font-weight: 600; line-height: 15px; text-align: center; font-variant-numeric: tabular-nums; }
+.tgroup-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--env); }
+/* 색을 정한 그룹을 보고 있으면 테두리와 아래 줄이 그 색이다(운영=빨강이면 지금 운영 그룹임이 눈에 띈다) */
+.tgroup.env.selected { border-color: color-mix(in srgb, var(--env) 60%, var(--line)); box-shadow: var(--raise-2), inset 0 -2px 0 var(--env); }
+.tgroup.env.selected .tgroup-label .t { color: var(--env); }
+.tgroup-rename { width: 120px; height: 24px; margin: 0 3px; padding: 0 6px; border: 1px solid var(--accent); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; font-size: 12.5px; outline: none; box-shadow: var(--ring); }
+.tgroup-add { flex: none; height: 30px; min-width: 30px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 8px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--muted); font-size: 12.5px; cursor: pointer; transition: background 0.12s, box-shadow 0.12s, border-color 0.12s; }
+.tgroup-add:hover { color: var(--text); background: var(--card); border-color: var(--line); box-shadow: var(--raise); }
+.tgroup-add.wide { padding: 0 11px 0 9px; }
+/* 탭을 끄는 동안: + 도 놓을 곳임을 보이고, 놓을 그룹은 파랗게 */
+body.dragging-tab .tgroup-add { border-style: dashed; border-color: var(--line); }
+.tgroup.drop-into, body.dragging-tab .tgroup-add.drop-into { border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--card)); color: var(--accent-text); box-shadow: var(--ring); }
+/* 방금 탭을 받은 그룹 */
+.tgroup.flash { animation: tgroup-flash 0.8s ease-out; }
+@keyframes tgroup-flash { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); } to { box-shadow: 0 0 0 9px transparent; } }
+@media (prefers-reduced-motion: reduce) { .tgroup.flash { animation: none; } }
+/* 그룹 순서 바꾸기 */
+body.dragging-tgroup, body.dragging-tgroup * { cursor: grabbing !important; user-select: none; }
+.tgroup.drag-source { opacity: 0.45; }
+.tgroup.drop-before::before, .tgroup.drop-after::before { content: ""; position: absolute; top: 5px; bottom: 5px; width: 2px; border-radius: 2px; background: var(--accent); }
+.tgroup.drop-before::before { left: -4px; }
+.tgroup.drop-after::before { right: -4px; }
+.welcome .welcome-title { color: var(--text); font-weight: 600; }
+.drag-ghost.over-tgroup { opacity: 0.55; }
