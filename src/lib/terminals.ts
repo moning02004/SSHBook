@@ -166,8 +166,23 @@ const earlyExit = new Map<string, number | null>();
 
 const RECONNECT_HINT = tx("{0}로 다시 연결", navigator.platform.toLowerCase().includes("mac") ? "⌘R" : "Ctrl+R");
 
+/**
+ * 끊긴 연결의 프로그램이 켜 둔 터미널 모드를 끈다(화면의 글자는 그대로 둔다).
+ * Claude Code·tmux·vim은 켜 둔 마우스 추적을 끝날 때 스스로 끄지만, 연결이 끊기면 끄지 못한다.
+ * 그대로 다시 연결하면 마우스를 움직일 때마다 새 셸에 "35;70;38M" 같은 글자가 입력된다.
+ * CSI ! p는 숨긴 커서·화살표 키 방식·포커스 보고·붙여넣기 표시·스크롤 범위·글자색을 되돌린다. 마우스 추적은 되돌리지 않아서 따로 끈다.
+ */
+const MODES_OFF = "\x1b[!p\x1b[?1000;1002;1003;1006;1016l";
+
+/**
+ * 전체 화면 프로그램의 대체 화면에서 원래 화면으로 돌아온다.
+ * ?1049l은 커서를 저장해 둔 자리로 옮긴다. 이미 원래 화면이면 커서가 튀지 않도록 지금 자리를 먼저 저장한다(ESC 7).
+ */
+const LEAVE_ALT = "\x1b7\x1b[?1049l";
+
 function showExit(e: PaneEntry, code: number | null) {
   setStatus(e, "closed");
+  e.term.write(MODES_OFF);
   e.term.write(tx("\r\n\u001b[2m[연결 종료{0} · {1}]\u001b[0m\r\n", code === null ? "" : tx(" · 코드 {0}", code), RECONNECT_HINT));
 }
 
@@ -722,7 +737,8 @@ export function reconnect(paneId: string): boolean {
       await api.termClose(old).catch(() => {});
     }
     if (!entries.has(paneId)) return;
-    e.term.write("\r\n");
+    // 끊긴 프로그램의 마지막 화면은 여기서 거둔다(끊긴 동안에는 보고 복사할 수 있게 남겨 둔다).
+    e.term.write(`${LEAVE_ALT}\r\n`);
     start(e);
   })();
   return true;

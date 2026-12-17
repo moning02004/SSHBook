@@ -54,6 +54,92 @@ test("보관함 → 연결 → 분할 → 잠금 → 끊긴 채로 복원 → �
   await expect(page.locator(".xterm-rows", { hasText: "$" }).first()).toBeVisible();
 });
 
+/** 셸로 보낸 글자를 모은다. 부를 때마다 그동안 모은 것을 돌려주고 비운다. */
+async function captureSent(page: Page) {
+  await page.evaluate(async () => {
+    const { api } = await import("/src/lib/api.ts" as string);
+    const sent: string[] = [];
+    (window as unknown as { __sent: string[] }).__sent = sent;
+    const write = api.termWrite;
+    api.termWrite = (id: string, data: string) => (sent.push(data), write(id, data));
+  });
+  return () => page.evaluate(() => (window as unknown as { __sent: string[] }).__sent.splice(0).join(""));
+}
+
+/** 보고 있는 창에서 exit로 연결을 끊는다. */
+async function hangUpShell(page: Page) {
+  await page.keyboard.press("Enter"); // 앞서 들어간 글자가 있으면 줄을 비운다
+  await page.keyboard.type("exit");
+  await page.keyboard.press("Enter");
+  await expect(terminal(page)).toContainText("연결 종료");
+}
+
+const reconnectKey = process.platform === "darwin" ? "Meta+r" : "Control+r";
+
+test("마우스를 쓰는 전체 화면 프로그램(Claude Code·tmux)이 뜬 채로 끊겨도, 다시 연결하면 마우스 움직임이 셸에 글자로 들어가지 않는다", async ({ page }) => {
+  await createVault(page);
+  await openLocal(page);
+  const sent = await captureSent(page);
+  const box = (await page.locator(".xterm-screen").last().boundingBox())!;
+  const wiggle = async () => {
+    await page.mouse.move(box.x + 300, box.y + 300);
+    await page.mouse.move(box.x + 400, box.y + 360, { steps: 4 });
+  };
+
+  // 프로그램이 떠 있는 동안에는 마우스 움직임을 프로그램에 보낸다.
+  await page.keyboard.type("tui");
+  await page.keyboard.press("Enter");
+  await expect(terminal(page)).toContainText("전체 화면 프로그램");
+  await expect(terminal(page)).not.toContainText("localhost $");
+  await sent();
+  await wiggle();
+  expect(await sent()).toMatch(/^(\x1b\[<35;\d+;\d+M)+$/);
+
+  // 끊기면 마지막 화면은 남고, 마우스로 글자를 고를 수 있다.
+  await hangUpShell(page);
+  const last = terminal(page).locator("> div", { hasText: "전체 화면 프로그램" });
+  await expect(last).toBeVisible();
+  const row = (await last.boundingBox())!;
+  await page.mouse.move(row.x + 1, row.y + row.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(row.x + 100, row.y + row.height / 2, { steps: 3 });
+  await page.mouse.up();
+  await expect(page.locator(".xterm-selection div")).not.toHaveCount(0);
+
+  // 다시 연결하면 원래 화면으로 돌아와 새 프롬프트가 아래에 나오고, 커서도 보인다.
+  await page.keyboard.press(reconnectKey);
+  await expect(terminal(page).locator("> div", { hasText: "localhost $" })).toHaveCount(2);
+  await expect(terminal(page)).not.toContainText("전체 화면 프로그램");
+  await expect(terminal(page).locator(".xterm-cursor")).toHaveCount(1);
+
+  // 마우스를 움직이거나(Ctrl을 누른 채로도) 창을 오가도 셸에 아무것도 들어가지 않는다.
+  // 화살표 키는 셸 방식으로, 붙여넣은 글은 앞뒤 표시(ESC[200~) 없이 간다.
+  await sent();
+  await page.keyboard.down("Control");
+  await wiggle();
+  await page.keyboard.up("Control");
+  await wiggle();
+  const input = page.locator(".xterm-helper-textarea").last();
+  await input.blur();
+  await input.focus();
+  await page.keyboard.press("ArrowUp");
+  await input.evaluate((el) => {
+    const clip = new DataTransfer();
+    clip.setData("text/plain", "x");
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clip, bubbles: true, cancelable: true, composed: true }));
+  });
+  expect(await sent()).toBe("\x1b[Ax");
+});
+
+test("셸에서 끊긴 창을 다시 연결하면 지난 출력을 덮지 않고 그 아래에 이어진다", async ({ page }) => {
+  await createVault(page);
+  await openLocal(page);
+  await page.keyboard.type("before");
+  await hangUpShell(page);
+  await page.keyboard.press(reconnectKey);
+  await expect(terminal(page)).toContainText(/localhost \$ before.*exit.*logout.*연결 종료.*localhost \$/);
+});
+
 test("새 세션은 단계별로 입력하고 저장하면 바로 연결한다", async ({ page }) => {
   await createVault(page);
   await page.getByRole("button", { name: "새 세션" }).click();

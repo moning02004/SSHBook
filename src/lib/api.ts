@@ -711,6 +711,9 @@ function createMockBackend(): Backend {
         if (line === "osc8")
           return out("\x1b[?1000h\x1b[?1006h\r\n\x1b]8;;https://claude.ai/login?code=abc\x07Sign in here\x1b]8;;\x07  https://example.com/plain\r\n$ ");
         if (line === "osc52") return out(`\x1b]52;c;${btoa("copied by app")}\x07\r\n$ `);
+        // 미리보기: Claude Code·tmux처럼 전체 화면을 쓰면서 마우스 추적 등을 켜 둔다. 이어서 exit를 치면 켜 둔 채로 끊긴다.
+        if (line === "tui")
+          return out("\x1b[?1049h\x1b[?25l\x1b[?1h\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[?2004h\x1b[2J\x1b[H전체 화면 프로그램\r\n");
         return out("\r\n$ ");
       }
       // 미리보기: Shift+Enter(ESC+Enter)는 명령을 실행하지 않고 다음 줄로 넘긴다.
